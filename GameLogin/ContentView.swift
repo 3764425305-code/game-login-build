@@ -7332,6 +7332,7 @@ enum QQGameFetcher {
         private var continuation: CheckedContinuation<[CKGame], Error>?
         private var finished = false
         private var startedFetch = false
+        private var wentStatic = false
         private var timeoutItem: DispatchWorkItem?
 
         nonisolated init(cookies: [String: String], gtk: Int, ptk: String?) {
@@ -7404,10 +7405,23 @@ enum QQGameFetcher {
             guard !startedFetch, !finished,
                   let host = webView.url?.host,
                   host.hasSuffix("gamecenter.qq.com") else { return }
+            if !wentStatic {
+                // 103 版真机：youxi 页面 fetch 被跨域拦（Load failed）。
+                // 实测接口只放行 static 来源（ACAO=static）。
+                // 先在 youxi 真页面等它登录下发凭证，再跳 static 页 fetch，
+                // 同一个 WebView 的 Cookie 保留。
+                wentStatic = true
+                Task {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard !self.finished else { return }
+                    webView.load(URLRequest(url: URL(
+                        string: "https://static.gamecenter.qq.com/")!))
+                }
+                return
+            }
             startedFetch = true
-            // 等页面脚本跑完登录/下发凭证再发请求
             Task {
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                try? await Task.sleep(nanoseconds: 800_000_000)
                 await self.fetchAllPages(webView)
             }
         }
