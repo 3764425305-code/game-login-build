@@ -4751,7 +4751,6 @@ struct AccountDetailView: View {
     @Environment(\.colorScheme) var colorScheme
     var accountID: UUID
     var avatarNamespace: Namespace.ID? = nil
-    @State private var headerInitialY: CGFloat? = nil
     @State private var search = ""
     @State private var showAdd = false
     @State private var toDelete: GameItem?
@@ -5015,11 +5014,6 @@ struct AccountDetailView: View {
             // 右边超15天在上、超30天在下（用户定，左右不空）
             let counts = account.warnCounts
             let notRegisteredCount = account.games.filter(\.isNotRegistered).count
-            GeometryReader { geo in
-            // 上滑时四个统计胶囊飞进头像、头像吸一下弹回（第5种，用户定），
-            // 滑回顶部再出来。只动位置/缩放/透明度，不重算列表。
-            let minY = geo.frame(in: .global).minY
-            let progress = min(1, max(0, ((headerInitialY ?? minY) - minY) / 90))
             HStack(alignment: .center, spacing: Tokens.spaceS) {
                 VStack(alignment: .leading, spacing: Tokens.spaceS) {
                     Text("共 \(account.games.count) 个")
@@ -5038,38 +5032,17 @@ struct AccountDetailView: View {
                     }
                 }
                 .frame(width: 104, alignment: .leading)
-                .offset(x: 72 * progress)
-                .scaleEffect(1 - 0.55 * progress)
-                .opacity(1 - progress)
                 Spacer(minLength: 0)
                 AvatarView(account: account, size: 76, round: true)
                 .frame(width: 76, height: 76)
-                .scaleEffect(1 + 0.18 * sin(progress * .pi))
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: Tokens.spaceS) {
                     if counts.orange > 0 { WarnChip(text: "超15天 \(counts.orange) 个", level: 1) }
                     if counts.red > 0 { WarnChip(text: "超30天 \(counts.red) 个", level: 2) }
                 }
                 .frame(width: 104, alignment: .trailing)
-                .offset(x: -72 * progress)
-                .scaleEffect(1 - 0.55 * progress)
-                .opacity(1 - progress)
-            }
             }
             .frame(height: 76)
-            .background(GeometryReader { g in
-                Color.clear
-                    .onAppear {
-                        // 等进页动画结束再记顶部位置，免得记偏
-                        let y = g.frame(in: .global).minY
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                            if headerInitialY == nil { headerInitialY = y }
-                        }
-                    }
-                    .onChange(of: g.frame(in: .global).minY) { y in
-                        if let initial = headerInitialY, y > initial { headerInitialY = y }
-                    }
-            })
             Text(account.name)
                 .font(.title3.bold()).lineLimit(1)
                 .minimumScaleFactor(0.7)
