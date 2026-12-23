@@ -2185,7 +2185,7 @@ struct GameIconView: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill().scaleEffect(1.12)
+                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 InitialBadge(name: name, size: size)
             }
