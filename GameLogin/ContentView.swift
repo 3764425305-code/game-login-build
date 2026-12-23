@@ -4939,7 +4939,7 @@ struct AccountDetailView: View {
             }
             .buttonStyle(PressSpringButtonStyle())
             .accessibilityLabel("接口同步游戏时间")
-            if store.hasCK(accountID: accountID) || account.creditPlatform == "QQ" {
+            if true {
                 Button { showCKPaste = true } label: {
                     Text(store.hasCK(accountID: accountID) ? "换接口" : "手动填接口")
                         .font(.subheadline).fontWeight(.semibold)
