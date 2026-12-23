@@ -314,10 +314,9 @@ struct PressSpringButtonStyle: ButtonStyle {
     }
 }
 
-// 列表行滑入：行第一次出现时从下方 10pt 轻滑上来 + 淡入（不缩放）。
-// 进详情/返回时系统推页动画已经在动，行再大幅错开滑入会叠成重影、
-// 看起来不丝滑（真机视频已验），所以幅度小、延迟短、演过一次不再重演：
-// 滑出去不重置，返回上一页行直接在位，不重新淡入。
+// 列表行滑入：行第一次出现时从下方 20pt 滑上来 + 96% 放大 + 淡入
+// （112 的 10pt 真机感觉不到动画，用户定 20pt，靠提前缓冲治掉帧不减动画）。
+// 演过一次不再重演：滑出去不重置，返回上一页行直接在位，不重新淡入。
 // 只动 offset/opacity 两个 transform，不改布局、不加模糊阴影、
 // 不在滚动时重算行内容，Xs Max 快速滑动也不卡。
 // 不用 iOS 17 的 scrollTransition：Xs Max 是 iOS 16 用不了，且 List 里不一定生效。
@@ -327,14 +326,16 @@ struct ListRowScrollInModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            // 整行先合成一个整体再动，头像/胶囊/文字不逐个重画
+            .compositingGroup()
             .opacity(appeared ? 1 : 0)
-            .offset(y: appeared ? 0 : 10)
+            .scaleEffect(appeared ? 1 : 0.96)
+            .offset(y: appeared ? 0 : 20)
             .onAppear {
                 guard !appeared else { return }
-                // 只有靠前的行带一点点错开（最多约 0.08 秒），
-                // 后面的行滑到时立刻演，不带延迟跟不上手指
-                let delay = index < 6 ? Double(index) * 0.015 : 0
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.92)
+                // 前 8 行错开（每行晚 0.03 秒），后面的行滑到时立刻演
+                let delay = index < 8 ? Double(index) * 0.03 : 0
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)
                                 .delay(delay)) {
                     appeared = true
                 }
@@ -684,6 +685,11 @@ struct GameItem: Identifiable, Codable, Equatable {
     }
 }
 
+// 超15/超30统计缓冲：主线程渲染用，不跨线程
+enum WarnCountCache {
+    static var shared: [UUID: (signature: Int, day: Date, orange: Int, red: Int)] = [:]
+}
+
 struct WeChatAccount: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
@@ -712,13 +718,24 @@ struct WeChatAccount: Identifiable, Codable, Equatable {
         warnCounts(now: Date())
     }
     func warnCounts(now: Date) -> (orange: Int, red: Int) {
-        // 一次遍历共用同一个 now，不为每个游戏新建 Date
+        // 提前缓冲：同一天、游戏没变化时直接用算好的，滚动时不现算。
+        // 签名只做整数加法，比逐个游戏算天数便宜得多
+        var signature = games.count
+        for game in games {
+            signature &+= Int(game.lastLogin.timeIntervalSince1970) &+ (game.isNotRegistered ? 7 : 0)
+        }
+        let day = Calendar.current.startOfDay(for: now)
+        if let hit = WarnCountCache.shared[id],
+           hit.signature == signature, hit.day == day {
+            return (hit.orange, hit.red)
+        }
         var orange = 0, red = 0
         for game in games where !game.isNotRegistered {
             let days = game.daysAgo(now: now)
             if days >= 30 { red += 1 }
             else if days > 15 { orange += 1 }
         }
+        WarnCountCache.shared[id] = (signature, day, orange, red)
         return (orange, red)
     }
     var orangeCount: Int { warnCounts.orange }
@@ -3109,6 +3126,7 @@ struct NavigationBarBackgroundFix: UIViewRepresentable {
 
 struct ContentView: View {
     @EnvironmentObject var store: AppStore
+    @Namespace private var avatarNamespace
     @Environment(\.colorScheme) var colorScheme
     @State private var search = ""
     @State private var showAdd = false
@@ -3391,7 +3409,7 @@ struct ContentView: View {
                         id: \.element.id) { index, account in
                     // 防右滑误触打开账号：横滑松手不进，轻点才进
                     HomeAccountNavigationRow {
-                        AccountDetailView(accountID: account.id)
+                        AccountDetailView(accountID: account.id, avatarNamespace: avatarNamespace)
                     } label: {
                         accountRow(account, counts: account.warnCounts(now: now))
                     }
@@ -3791,6 +3809,7 @@ struct ContentView: View {
         // 不显示超60天；名字优先完整显示
         HStack(alignment: .center, spacing: Tokens.spaceM) {
             AvatarView(account: account)
+                .matchedGeometryEffect(id: account.id, in: avatarNamespace)
                 .frame(width: Tokens.avatarSize, height: Tokens.avatarSize)
                 .fixedSize()
                 .layoutPriority(2)
@@ -4730,6 +4749,8 @@ struct AccountDetailView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) var colorScheme
     var accountID: UUID
+    var avatarNamespace: Namespace.ID? = nil
+    @State private var avatarAppeared = false
     @State private var search = ""
     @State private var showAdd = false
     @State private var toDelete: GameItem?
@@ -4801,7 +4822,7 @@ struct AccountDetailView: View {
                 .onAppear { refreshSorted() }
                 .onChange(of: search) { _ in refreshSorted() }
                 .onChange(of: store.accounts) { _ in refreshSorted() }
-                .navigationTitle(account.name)
+                .navigationTitle("")
         .keyboardDismissible()
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Tokens.pageBackground(dark: colorScheme == .dark),
@@ -4988,6 +5009,28 @@ struct AccountDetailView: View {
 
     func statsBar(_ account: WeChatAccount) -> some View {
         VStack(alignment: .center, spacing: Tokens.spaceS) {
+            // 头像 + 名字在头像下面（顶部导航不再重复名字）；
+            // 进详情时头像从小放大落下，配首页 matchedGeometry 飞入
+            Group {
+                if let avatarNamespace {
+                    AvatarView(account: account, size: 76)
+                        .matchedGeometryEffect(id: account.id, in: avatarNamespace)
+                } else {
+                    AvatarView(account: account, size: 76)
+                }
+            }
+            .frame(width: 76, height: 76)
+            .scaleEffect(avatarAppeared ? 1 : 0.55)
+            .opacity(avatarAppeared ? 1 : 0)
+            .offset(y: avatarAppeared ? 0 : -24)
+            .onAppear {
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                    avatarAppeared = true
+                }
+            }
+            Text(account.name)
+                .font(.title3.bold()).lineLimit(1)
+                .minimumScaleFactor(0.7)
             let counts = account.warnCounts
             let notRegisteredCount = account.games.filter(\.isNotRegistered).count
             // 只显示超15/超30（超30包含60天以上），和首页口径一致；
