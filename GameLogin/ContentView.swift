@@ -5045,13 +5045,7 @@ struct AccountDetailView: View {
                 Spacer(minLength: 0)
                 AvatarView(account: account, size: 76, round: true)
                 .frame(width: 76, height: 76)
-                .scaleEffect((avatarAppeared ? 1 : 0.68) * (1 + 0.18 * sin(progress * .pi)))
-                .offset(x: avatarAppeared ? 0 : -150, y: avatarAppeared ? 0 : -30)
-                .onAppear {
-                    withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) {
-                        avatarAppeared = true
-                    }
-                }
+                .scaleEffect(1 + 0.18 * sin(progress * .pi))
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: Tokens.spaceS) {
                     if counts.orange > 0 { WarnChip(text: "超15天 \(counts.orange) 个", level: 1) }
