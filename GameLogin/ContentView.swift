@@ -2213,12 +2213,14 @@ struct AvatarView: View {
     @EnvironmentObject var store: AppStore
     var account: WeChatAccount
     var size: CGFloat = Tokens.avatarSize
+    var round: Bool = false
     @State private var image: UIImage?
     @State private var loadedKey: String?
 
-    init(account: WeChatAccount, size: CGFloat = Tokens.avatarSize) {
+    init(account: WeChatAccount, size: CGFloat = Tokens.avatarSize, round: Bool = false) {
         self.account = account
         self.size = size
+        self.round = round
         let hit = account.avatarFileName.flatMap {
             ImageCache.memory.object(forKey: ("avatar-" + $0) as NSString)
         }
@@ -2235,7 +2237,7 @@ struct AvatarView: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: account.creditPlatform == "QQ" ? size / 2 : min(Tokens.radius, size * 0.28)))
+        .clipShape(RoundedRectangle(cornerRadius: (round || account.creditPlatform == "QQ") ? size / 2 : min(Tokens.radius, size * 0.28)))
         // 没命中缓存时后台读盘解码，不在行渲染时同步读
         .task(id: account.avatarFileName) {
             guard loadedKey != account.avatarFileName else { return }
@@ -4753,6 +4755,7 @@ struct AccountDetailView: View {
     var accountID: UUID
     var avatarNamespace: Namespace.ID? = nil
     @State private var avatarAppeared = false
+    @State private var headerInitialY: CGFloat? = nil
     @State private var search = ""
     @State private var showAdd = false
     @State private var toDelete: GameItem?
@@ -5019,7 +5022,8 @@ struct AccountDetailView: View {
             GeometryReader { geo in
             // 上滑时四个统计胶囊飞进头像、头像吸一下弹回（第5种，用户定），
             // 滑回顶部再出来。只动位置/缩放/透明度，不重算列表。
-            let progress = min(1, max(0, -geo.frame(in: .named("detailScroll")).minY / 90))
+            let minY = geo.frame(in: .global).minY
+            let progress = min(1, max(0, ((headerInitialY ?? minY) - minY) / 90))
             HStack(alignment: .center, spacing: Tokens.spaceS) {
                 VStack(alignment: .leading, spacing: Tokens.spaceS) {
                     Text("共 \(account.games.count) 个")
@@ -5043,10 +5047,10 @@ struct AccountDetailView: View {
                 Spacer(minLength: 0)
                 Group {
                     if let avatarNamespace {
-                        AvatarView(account: account, size: 76)
+                        AvatarView(account: account, size: 76, round: true)
                             .matchedGeometryEffect(id: account.id, in: avatarNamespace)
                     } else {
-                        AvatarView(account: account, size: 76)
+                        AvatarView(account: account, size: 76, round: true)
                     }
                 }
                 .frame(width: 76, height: 76)
@@ -5069,6 +5073,19 @@ struct AccountDetailView: View {
             }
             }
             .frame(height: 76)
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear {
+                        // 等进页动画结束再记顶部位置，免得记偏
+                        let y = g.frame(in: .global).minY
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            if headerInitialY == nil { headerInitialY = y }
+                        }
+                    }
+                    .onChange(of: g.frame(in: .global).minY) { y in
+                        if let initial = headerInitialY, y > initial { headerInitialY = y }
+                    }
+            })
             Text(account.name)
                 .font(.title3.bold()).lineLimit(1)
                 .minimumScaleFactor(0.7)
