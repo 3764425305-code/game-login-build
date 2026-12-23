@@ -4751,7 +4751,6 @@ struct AccountDetailView: View {
     @Environment(\.colorScheme) var colorScheme
     var accountID: UUID
     var avatarNamespace: Namespace.ID? = nil
-    @State private var avatarAppeared = false
     @State private var headerInitialY: CGFloat? = nil
     @State private var search = ""
     @State private var showAdd = false
