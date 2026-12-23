@@ -4816,7 +4816,6 @@ struct AccountDetailView: View {
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
-                        .coordinateSpace(name: "detailScroll")
                     }
                 }
                 .pageBackground()
@@ -5014,10 +5013,6 @@ struct AccountDetailView: View {
             // 右边超15天在上、超30天在下（用户定，左右不空）
             let counts = account.warnCounts
             let notRegisteredCount = account.games.filter(\.isNotRegistered).count
-            GeometryReader { geo in
-            // 上滑时四个统计胶囊飞进头像（往中间靠+缩小+淡出），
-            // 滑回顶部再出来。只动位置/缩放/透明度，不重算列表。
-            let progress = min(1, max(0, -geo.frame(in: .named("detailScroll")).minY / 90))
             HStack(alignment: .center, spacing: Tokens.spaceS) {
                 VStack(alignment: .leading, spacing: Tokens.spaceS) {
                     Text("共 \(account.games.count) 个")
@@ -5035,9 +5030,6 @@ struct AccountDetailView: View {
                             .clipShape(Capsule())
                     }
                 }
-                .offset(x: 72 * progress)
-                .scaleEffect(1 - 0.55 * progress)
-                .opacity(1 - progress)
                 Spacer(minLength: 0)
                 Group {
                     if let avatarNamespace {
@@ -5061,12 +5053,7 @@ struct AccountDetailView: View {
                     if counts.orange > 0 { WarnChip(text: "超15天 \(counts.orange) 个", level: 1) }
                     if counts.red > 0 { WarnChip(text: "超30天 \(counts.red) 个", level: 2) }
                 }
-                .offset(x: -72 * progress)
-                .scaleEffect(1 - 0.55 * progress)
-                .opacity(1 - progress)
             }
-            }
-            .frame(height: 76)
             Text(account.name)
                 .font(.title3.bold()).lineLimit(1)
                 .minimumScaleFactor(0.7)
