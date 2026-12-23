@@ -1513,7 +1513,6 @@ final class AppStore: ObservableObject {
                 if let qb = try? await QQGameFetcher.fetchQB(cookie: cookie),
                    let a = accounts.firstIndex(where: { $0.id == accountID }) {
                     accounts[a].qbBalance = qb
-                    save()
                 }
                 guard let credential = CreditStore.load(accountID: accountID) else {
                     throw error
@@ -1538,7 +1537,6 @@ final class AppStore: ObservableObject {
         let qb = try await QQGameFetcher.fetchQB(cookie: cookie)
         if let a = accounts.firstIndex(where: { $0.id == accountID }) {
             accounts[a].qbBalance = qb
-            save()
         }
         lastQBDiag = nil
         return qb
