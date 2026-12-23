@@ -1506,6 +1506,12 @@ final class AppStore: ObservableObject {
                 } catch { lastQBDiag = "\(error)" }
                 return try applyCreditScore(result.score, accountID: accountID)
             } catch {
+                // 信用分失效也单独查一次Q币
+                if let qb = try? await QQGameFetcher.fetchQB(cookie: cookie),
+                   let a = accounts.firstIndex(where: { $0.id == accountID }) {
+                    accounts[a].qbBalance = qb
+                    save()
+                }
                 guard let credential = CreditStore.load(accountID: accountID) else {
                     throw error
                 }
@@ -1518,6 +1524,21 @@ final class AppStore: ObservableObject {
         }
         let score = try await CreditFetcher.fetchScore(credential)
         return try applyCreditScore(score, accountID: accountID)
+    }
+
+    @MainActor
+    func syncQB(accountID: UUID) async throws -> Int {
+        guard let qq = QQCreditStore.load(accountID: accountID),
+              let cookie = qq.cookie, !cookie.isEmpty else {
+            throw CreditError.noLink
+        }
+        let qb = try await QQGameFetcher.fetchQB(cookie: cookie)
+        if let a = accounts.firstIndex(where: { $0.id == accountID }) {
+            accounts[a].qbBalance = qb
+            save()
+        }
+        lastQBDiag = nil
+        return qb
     }
 
     func gameCK(accountID: UUID) -> CKCredential? {
@@ -5088,6 +5109,12 @@ struct AccountDetailView: View {
                 .accessibilityLabel("微信扫码登录查信用分")
                 }
             if let qb = account.qbBalance {
+                Button {
+                    Task {
+                        do { _ = try await store.syncQB(accountID: account.id) }
+                        catch { creditMessage = "Q币没查到：\(error)" }
+                    }
+                } label: {
                 Text("Q币 \(String(format: "%.2f", Double(qb) / 100))")
                     .font(.caption.bold()).foregroundColor(.primary)
                     .contentTransition(.numericText())
@@ -5095,10 +5122,14 @@ struct AccountDetailView: View {
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Tokens.cardBackground(dark: colorScheme == .dark))
                     .clipShape(Capsule())
+                }
+                .buttonStyle(PressSpringButtonStyle(scale: 0.94))
             } else if account.creditPlatform == "QQ" {
                 Button {
-                    creditMessage = store.lastQBDiag.map { "Q币没查到：\($0)" }
-                        ?? "点信用分重新查一次，Q币会一起查"
+                    Task {
+                        do { _ = try await store.syncQB(accountID: account.id) }
+                        catch { creditMessage = "Q币没查到：\(error)" }
+                    }
                 } label: {
                     Text("Q币 --")
                         .font(.caption.bold()).foregroundColor(.secondary)
