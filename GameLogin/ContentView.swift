@@ -3427,6 +3427,13 @@ struct ContentView: View {
                         }
                         Button {
                             Haptics.tap()
+                            store.setCreditPlatform(account.creditPlatform == "QQ" ? "微信" : "QQ", accountID: account.id)
+                        } label: {
+                            Label(account.creditPlatform == "QQ" ? "改成微信号" : "改成QQ号",
+                                  systemImage: "arrow.left.arrow.right")
+                        }
+                        Button {
+                            Haptics.tap()
                             store.setLowCredit(accountID: account.id, !account.isLowCredit)
                         } label: {
                             Label(account.isLowCredit ? "取消信用分不足标记" : "标记信用分不足",
@@ -5040,6 +5047,7 @@ struct AccountDetailView: View {
                             .clipShape(Capsule())
                     }
                 }
+                .frame(width: 104, alignment: .leading)
                 .offset(x: 72 * progress)
                 .scaleEffect(1 - 0.55 * progress)
                 .opacity(1 - progress)
@@ -5058,6 +5066,7 @@ struct AccountDetailView: View {
                     if counts.orange > 0 { WarnChip(text: "超15天 \(counts.orange) 个", level: 1) }
                     if counts.red > 0 { WarnChip(text: "超30天 \(counts.red) 个", level: 2) }
                 }
+                .frame(width: 104, alignment: .trailing)
                 .offset(x: -72 * progress)
                 .scaleEffect(1 - 0.55 * progress)
                 .opacity(1 - progress)
@@ -5938,6 +5947,7 @@ struct AddAccountView: View {
                                     Image(systemName: candidate.selected
                                           ? "checkmark.circle.fill" : "circle")
                                         .font(.title3)
+                                        .frame(width: 28)
                                         .foregroundColor(candidate.selected
                                             ? Tokens.primary(dark: colorScheme == .dark)
                                             : .secondary)
