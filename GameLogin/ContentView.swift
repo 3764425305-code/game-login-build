@@ -7793,8 +7793,8 @@ enum QQGameFetcher {
         guard let root = try? JSONSerialization.jsonObject(
                 with: Data(text.utf8)) as? [String: Any] else { return nil }
         func find(_ dict: [String: Any]) -> Int? {
-            if let n = dict["qb_balance"] as? NSNumber { return n.intValue }
-            if let s = dict["qb_balance"] as? String { return Int(s) }
+            if let n = dict["qb_balance"] as? NSNumber { return Int((n.doubleValue * 100).rounded()) }
+            if let s = dict["qb_balance"] as? String, let d = Double(s) { return Int((d * 100).rounded()) }
             for v in dict.values {
                 if let d = v as? [String: Any], let r = find(d) { return r }
             }
