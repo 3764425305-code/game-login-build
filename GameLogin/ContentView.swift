@@ -2185,7 +2185,7 @@ struct GameIconView: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().scaledToFill().scaleEffect(1.12)
             } else {
                 InitialBadge(name: name, size: size)
             }
@@ -2231,7 +2231,7 @@ struct AvatarView: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(uiImage: image).resizable().scaledToFill().scaleEffect(1.12)
             } else {
                 DefaultAvatarView(size: size, platform: account.creditPlatform)
             }
