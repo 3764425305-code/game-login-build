@@ -130,7 +130,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                 jar.removeAll { $0.name == c.name && $0.domain == domain }
                 jar.append(JarCookie(name: c.name, value: c.value, domain: domain))
             }
-            names.append(c.name + "@" + domain)
+            names.append((c.name.hasPrefix("ptnick_") ? "ptnick_***" : c.name) + "@" + domain)
         }
         return names
     }
@@ -169,7 +169,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         for c in after where !before.contains(where: {
             $0.name == c.name && $0.domain == c.domain && $0.value == c.value
         }) {
-            let n = c.name + "@" + c.domain
+            let n = (c.name.hasPrefix("ptnick_") ? "ptnick_***" : c.name) + "@" + c.domain
             if !names.contains(n) { names.append(n) }
         }
         return names
@@ -1260,7 +1260,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                 .map { cookie($0).filter { $0.isNumber } }
                 .first { !$0.isEmpty } ?? ""
         }
-        nativeSteps.append("罐[" + jarProvider().map { $0.name + "@" + $0.domain }
+        nativeSteps.append("罐[" + jarProvider().map { ($0.name.hasPrefix("ptnick_") ? "ptnick_***" : $0.name) + "@" + $0.domain }
             .joined(separator: ",") + "]")
         let cleanRedirect = redirect.replacingOccurrences(of: "\\", with: "")
         // 92 版真机：pskey 在 redirect 前用 superkey 全返回腾讯网首页
@@ -1484,7 +1484,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         let got = byName["gc_p_skey"] != nil
         nativeSteps.append(got ? "gc_p_skey已拿到" : "没拿到gc_p_skey，罐里gamecenter名字=["
             + nativeJar.filter { $0.domain.contains("gamecenter") }
-                .map { $0.name + "@" + $0.domain }.joined(separator: ",") + "]")
+                .map { ($0.name.hasPrefix("ptnick_") ? "ptnick_***" : $0.name) + "@" + $0.domain }.joined(separator: ",") + "]")
         session.invalidateAndCancel()
         await MainActor.run { [weak self] in
             guard let self else { return }

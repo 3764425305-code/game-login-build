@@ -791,6 +791,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
 
 final class AppStore: ObservableObject {
     @Published var accounts: [WeChatAccount] = [] { didSet { scheduleSave() } }
+    @Published var lastQBDiag: String?
     // 已存 CK 的微信号 id 集合（CK 本体存钥匙串，不进 accounts.json）
     @Published var ckAccountIDs: Set<UUID> = []
     // 已存信用分链接的微信号 id 集合（凭证本体存钥匙串，与游戏 CK 分开）
@@ -1495,10 +1496,13 @@ final class AppStore: ObservableObject {
                 if mergedCookie != cookie {
                     try? saveQQCredit(cookie: mergedCookie, accountID: accountID)
                 }
-                if let qb = try? await QQGameFetcher.fetchQB(cookie: mergedCookie),
-                   let a = accounts.firstIndex(where: { $0.id == accountID }) {
-                    accounts[a].qbBalance = qb
-                }
+                do {
+                    let qb = try await QQGameFetcher.fetchQB(cookie: mergedCookie)
+                    if let a = accounts.firstIndex(where: { $0.id == accountID }) {
+                        accounts[a].qbBalance = qb
+                    }
+                    lastQBDiag = nil
+                } catch { lastQBDiag = "\(error)" }
                 return try applyCreditScore(result.score, accountID: accountID)
             } catch {
                 guard let credential = CreditStore.load(accountID: accountID) else {
@@ -4706,8 +4710,9 @@ struct AccountDetailView: View {
     @State private var search = ""
     @State private var showAdd = false
     @State private var toDelete: GameItem?
-    @State private var justRecorded: UUID?
-    @State private var undoInfo: (gameID: UUID, date: Date, notRegistered: Bool?)?
+    // 可同时点多个记录，每行各自3秒撤销倒计时
+    @State private var undoMap: [UUID: (date: Date, notRegistered: Bool?,
+                                        seconds: Int)] = [:]
     @State private var editingGame: GameItem?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
@@ -5086,11 +5091,17 @@ struct AccountDetailView: View {
                     .background(Tokens.cardBackground(dark: colorScheme == .dark))
                     .clipShape(Capsule())
             } else if account.creditPlatform == "QQ" {
-                Text("Q币 --")
-                    .font(.caption.bold()).foregroundColor(.secondary)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                    .clipShape(Capsule())
+                Button {
+                    creditMessage = store.lastQBDiag.map { "Q币没查到：\($0)" }
+                        ?? "点信用分重新查一次，Q币会一起查"
+                } label: {
+                    Text("Q币 --")
+                        .font(.caption.bold()).foregroundColor(.secondary)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(Tokens.cardBackground(dark: colorScheme == .dark))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(PressSpringButtonStyle(scale: 0.94))
             }
             }
             if let updated = account.creditUpdatedAt {
@@ -5209,32 +5220,33 @@ struct AccountDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
             Button {
-                if justRecorded == item.id, let undo = undoInfo,
-                   undo.gameID == item.id {
-                    // 不小心点到：5 秒内再点一次撤销，恢复原日期
+                if let undo = undoMap[item.id] {
+                    // 不小心点到：3 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
                                      date: undo.date,
                                      notRegistered: undo.notRegistered)
-                    justRecorded = nil
-                    undoInfo = nil
+                    undoMap[item.id] = nil
                     return
                 }
                 Haptics.success()
-                undoInfo = (item.id, item.lastLogin, item.notRegistered)
+                undoMap[item.id] = (item.lastLogin, item.notRegistered, 3)
                 store.record(accountID: accountID, gameID: item.id)
-                justRecorded = item.id
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    if justRecorded == item.id {
-                        justRecorded = nil
-                        undoInfo = nil
+                Task {
+                    for _ in 0..<3 {
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                        guard var undo = undoMap[item.id] else { return }
+                        undo.seconds -= 1
+                        undoMap[item.id] = undo
                     }
+                    undoMap[item.id] = nil
                 }
             } label: {
                 HStack(spacing: Tokens.spaceXS) {
-                    if justRecorded == item.id {
+                    if undoMap[item.id] != nil {
                         Image(systemName: "arrow.uturn.backward")
                     }
-                    Text(justRecorded == item.id ? "撤销" : "记录")
+                    Text(undoMap[item.id].map { "撤销 \($0.seconds)" }
+                         ?? "记录")
                 }
                 .font(.subheadline.bold())
                 .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
@@ -7549,7 +7561,7 @@ enum QQGameFetcher {
             let scheme = url?.scheme?.lowercased() ?? ""
             // 106 版真机：youxi 没认登录跳 ui.ptlogin2 登录页，
             // 在登录页 fetch 跨域 Load failed。拦下登录跳转，直接去 static
-            if let host = url?.host, host.contains("ptlogin") {
+            if let host = url?.host, host.contains("ptlogin") || host.contains("qzone") {
                 decisionHandler(.cancel)
                 if !wentStatic {
                     wentStatic = true
@@ -7714,6 +7726,7 @@ enum QQGameFetcher {
     }
 
     static func fetchQB(cookie: String) async throws -> Int {
+        var diag = ""
         let cookies = parseCookies(cookie)
         let uin = (cookies["uin"] ?? cookies["p_uin"] ?? "")
             .filter { $0.isNumber }
@@ -7727,11 +7740,11 @@ enum QQGameFetcher {
             req.timeoutInterval = 10
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
             req.setValue("https://my.pay.qq.com/", forHTTPHeaderField: "Referer")
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               (resp as? HTTPURLResponse)?.statusCode == 200,
-               let qb = parseQB(data) {
-                return qb
-            }
+            if let (data, resp) = try? await URLSession.shared.data(for: req) {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if code == 200, let qb = parseQB(data) { return qb }
+                diag += "my.pay=\(code)[\(String(decoding: data.prefix(80), as: UTF8.self))]; "
+            } else { diag += "my.pay请求失败; " }
         }
         let openkey = cookies["p_skey"] ?? cookies["skey"] ?? ""
         var comps = URLComponents(string: "https://api.unipay.qq.com/v1/r/1450000186/wechat_query")!
@@ -7756,16 +7769,17 @@ enum QQGameFetcher {
         request.setValue("https://pay.qq.com/", forHTTPHeaderField: "Referer")
         request.setValue("https://pay.qq.com", forHTTPHeaderField: "Origin")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        if let (data, _) = try? await URLSession.shared.data(for: request),
-           let qb = parseQB(data) {
-            return qb
-        }
+        if let (data, resp) = try? await URLSession.shared.data(for: request) {
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let qb = parseQB(data) { return qb }
+            diag += "unipay=\(code)[\(String(decoding: data.prefix(80), as: UTF8.self))]; "
+        } else { diag += "unipay请求失败; " }
         // 直发拿不到（被拦/没数据）：改隐藏 WKWebView 打开 pay.qq.com，
         // 在页面里同源 fetch 同一接口，带存的 Cookie
         let runner = QQQBWebRunner(cookies: cookies, url: url.absoluteString)
         let text = try await runner.run()
         guard let qb = parseQB(Data(text.utf8)) else {
-            throw CKError.expired("没Q币数据: \(String(text.prefix(120)))")
+            throw CKError.expired(diag + "页面fetch[\(String(text.prefix(80)))]")
         }
         return qb
     }
@@ -8307,7 +8321,7 @@ enum QQCreditFetcher {
         let pairs = QQCreditWebSession.parseCookie(cookie)
         let src = pairs["p_skey"] != nil ? "p_skey"
             : (pairs["skey"] != nil ? "skey" : "无")
-        return "查分Cookie名=[" + pairs.keys.sorted().joined(separator: ",")
+        return "查分Cookie名=[" + pairs.keys.map { $0.hasPrefix("ptnick_") ? "ptnick_***" : $0 }.sorted().joined(separator: ",")
             + "] g_tk来源=" + src
     }
 
@@ -8468,7 +8482,7 @@ final class QQCreditWebSession: NSObject, URLSessionTaskDelegate {
 
     func cookieNames() -> String {
         let names = Set((config.httpCookieStorage?.cookies ?? []).map(\.name))
-        return names.isEmpty ? "无" : names.sorted().joined(separator: ",")
+        return names.isEmpty ? "无" : names.map { $0.hasPrefix("ptnick_") ? "ptnick_***" : $0 }.sorted().joined(separator: ",")
     }
 
     func get(_ url: URL, referer: String? = nil) async throws
@@ -9083,7 +9097,7 @@ enum CreditOAuthFetcher {
             score = try CreditParser.parseScore(data)
         } catch {
             let cookieNames = (config.httpCookieStorage?.cookies ?? [])
-                .map(\.name).sorted().joined(separator: ",")
+                .map(\.name).map { $0.hasPrefix("ptnick_") ? "ptnick_***" : $0 }.sorted().joined(separator: ",")
             throw CreditError.expired(
                 "拿到 code 但查分没返回分数，会话 Cookie："
                 + (cookieNames.isEmpty ? "无" : cookieNames))
