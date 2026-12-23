@@ -234,6 +234,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 登录成功落到信用分页面时回调全部登录 Cookie（只存本机钥匙串）
     // 第二个参数是 QQ 换游戏中心凭证的诊断（成功/失败哪一步），微信为 nil
     var onLoginSuccess: ((String, String?) -> Void)?
+    var onWeChatGameCK: ((String, Bool) -> Void)?
     var onClose: (() -> Void)?
 
     // 单例 processPool：跨多次登录保持 Cookie（Cookie 丢会导致二维码状态失效）
@@ -880,7 +881,34 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                     self.closeButton?.setTitle("完成", for: .normal)
                     self.onLoginSuccess?(cookieString, self.exchangeDiagnostic)
                 }
-                self.hideCover()
+                self.tryWeChatGameSync()
+            }
+        }
+    }
+
+
+    private func tryWeChatGameSync() {
+        showCover(text: "正在试同步游戏…")
+        if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
+            webView.load(URLRequest(url: url))
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self else { return }
+            self.collectCookies { cookies in
+                let cookieString = Self.cookieString(cookies)
+                guard let api = URL(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist") else {
+                    self.onWeChatGameCK?(cookieString, false); self.hideCover(); return
+                }
+                var req = URLRequest(url: api)
+                req.setValue(cookieString, forHTTPHeaderField: "Cookie")
+                req.setValue("https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html", forHTTPHeaderField: "Referer")
+                URLSession.shared.dataTask(with: req) { data, _, _ in
+                    let ok = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["my_game_list"] != nil
+                    DispatchQueue.main.async {
+                        self.onWeChatGameCK?(cookieString, ok)
+                        self.hideCover()
+                    }
+                }.resume()
             }
         }
     }
