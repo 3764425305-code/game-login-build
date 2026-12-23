@@ -5009,56 +5009,54 @@ struct AccountDetailView: View {
 
     func statsBar(_ account: WeChatAccount) -> some View {
         VStack(alignment: .center, spacing: Tokens.spaceS) {
-            // 头像 + 名字在头像下面（顶部导航不再重复名字）；
-            // 进详情时头像从小放大落下，配首页 matchedGeometry 飞入
-            Group {
-                if let avatarNamespace {
-                    AvatarView(account: account, size: 76)
-                        .matchedGeometryEffect(id: account.id, in: avatarNamespace)
-                } else {
-                    AvatarView(account: account, size: 76)
-                }
-            }
-            .frame(width: 76, height: 76)
-            .scaleEffect(avatarAppeared ? 1 : 0.55)
-            .opacity(avatarAppeared ? 1 : 0)
-            .offset(y: avatarAppeared ? 0 : -24)
-            .onAppear {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                    avatarAppeared = true
-                }
-            }
-            Text(account.name)
-                .font(.title3.bold()).lineLimit(1)
-                .minimumScaleFactor(0.7)
+            // 头像居中、名字在头像下面；左边共个数/没注册，
+            // 右边超15天在上、超30天在下（用户定，左右不空）
             let counts = account.warnCounts
             let notRegisteredCount = account.games.filter(\.isNotRegistered).count
-            // 只显示超15/超30（超30包含60天以上），和首页口径一致；
-            // 按个数直接定版式，不用 ViewThatFits 反复试排版
-            VStack(alignment: .center, spacing: Tokens.spaceS) {
-                HStack(spacing: Tokens.spaceS) {
+            HStack(alignment: .center, spacing: Tokens.spaceS) {
+                VStack(alignment: .leading, spacing: Tokens.spaceS) {
                     Text("共 \(account.games.count) 个")
                         .font(.caption.bold())
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10).padding(.vertical, 5)
                         .background(Tokens.cardBackground(dark: colorScheme == .dark)).clipShape(Capsule())
+                    if notRegisteredCount > 0 {
+                        Text("没注册 \(notRegisteredCount) 个")
+                            .font(.caption.bold())
+                            .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+                            .background(Color.secondary.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                }
+                Spacer(minLength: 0)
+                Group {
+                    if let avatarNamespace {
+                        AvatarView(account: account, size: 76)
+                            .matchedGeometryEffect(id: account.id, in: avatarNamespace)
+                    } else {
+                        AvatarView(account: account, size: 76)
+                    }
+                }
+                .frame(width: 76, height: 76)
+                .scaleEffect(avatarAppeared ? 1 : 0.55)
+                .opacity(avatarAppeared ? 1 : 0)
+                .offset(y: avatarAppeared ? 0 : -24)
+                .onAppear {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                        avatarAppeared = true
+                    }
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: Tokens.spaceS) {
                     if counts.orange > 0 { WarnChip(text: "超15天 \(counts.orange) 个", level: 1) }
                     if counts.red > 0 { WarnChip(text: "超30天 \(counts.red) 个", level: 2) }
                 }
-                if notRegisteredCount > 0 {
-                    HStack(spacing: Tokens.spaceS) {
-                        if notRegisteredCount > 0 {
-                            Text("没注册 \(notRegisteredCount) 个")
-                                .font(.caption.bold())
-                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                .foregroundColor(.secondary)
-                                .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                                .background(Color.secondary.opacity(0.14))
-                                .clipShape(Capsule())
-                        }
-                    }
-                }
             }
+            Text(account.name)
+                .font(.title3.bold()).lineLimit(1)
+                .minimumScaleFactor(0.7)
             // 信用分胶囊：有已存链接点一下直接同步；没链接扫码，或去接口同步页粘信用分 cURL/手动填分
             // （游戏接口走授权查分真机 -29，微信不认，已停用）
             HStack(spacing: Tokens.spaceS) {
