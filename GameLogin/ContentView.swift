@@ -599,7 +599,7 @@ extension View {
 // 留白给足 96（79版真机：留白只有 16/24，最后一项被导航挡住）。
 // 只是空白行，不渲染内容，滑动不卡
 struct ListBottomSpacer: View {
-    var height: CGFloat = 84
+    var height: CGFloat = 44
     var body: some View {
         Color.clear
             .frame(height: height)
