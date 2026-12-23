@@ -7353,12 +7353,15 @@ enum QQGameFetcher {
         func run() async throws -> [CKGame] {
             try await withCheckedThrowingContinuation { cont in
                 continuation = cont
-                let timeoutDiag = diag()
                 let item = DispatchWorkItem { [weak self] in
-                    self?.finish(.failure(CKError.expired("QQ同步超时" + timeoutDiag)))
+                    guard let self else { return }
+                    let stage = self.startedFetch ? "已发请求"
+                        : (self.wentStatic ? "已跳static" : "还在youxi")
+                    self.finish(.failure(CKError.expired(
+                        "QQ同步超时[\(stage)]" + self.diag())))
                 }
                 timeoutItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: item)
                 Task { await self.start() }
             }
         }
@@ -7386,6 +7389,19 @@ enum QQGameFetcher {
             // 103 版（用户选）：真打开游戏中心页面，让它自己走登录跳转、
             // 自己下发凭证，再在页面里 fetch。唤起 QQ 的 scheme 仍拦下。
             webView.load(URLRequest(url: URL(string: "https://youxi.gamecenter.qq.com/")!))
+            // 104 版真机超时：didFinish 可能不来。强制推进：
+            // 6 秒后不管页面加载完没都跳 static，再 4 秒后强制发请求。
+            Task {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                guard !self.finished, !self.wentStatic else { return }
+                self.wentStatic = true
+                webView.load(URLRequest(url: URL(
+                    string: "https://static.gamecenter.qq.com/")!))
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !self.finished, !self.startedFetch else { return }
+                self.startedFetch = true
+                await self.fetchAllPages(webView)
+            }
         }
 
         // 页面可能想唤起 QQ App（mqqapi 等 scheme），一律拦下留在网页里
@@ -7399,6 +7415,10 @@ enum QQGameFetcher {
         // didCommit 时页面域名已定（static），不用等整页加载完就能 fetch
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             startFetchIfNeeded(webView)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if wentStatic { startFetchIfNeeded(webView) }
         }
 
         private func startFetchIfNeeded(_ webView: WKWebView) {
