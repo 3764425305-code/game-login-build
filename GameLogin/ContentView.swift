@@ -297,25 +297,28 @@ enum Haptics {
 }
 
 // MARK: - 微交互（一个组件一个动词，动作少、眼睛跟得上）
-// 按钮：按下去。X/Y 异频弹簧（X 快、Y 慢），晃动对不上拍，像液体不像橡皮；
-// 只做 transform 缩放，不改布局、不重排，列表里用也不卡。
+// 按钮：按下去。弹簧收稳（阻尼大、不回弹晃动），点行进详情时
+// 按压动画不和系统推页动画叠在一起晃；只做 transform 缩放，
+// 不改布局、不重排，列表里用也不卡。
 struct PressSpringButtonStyle: ButtonStyle {
     var scale: CGFloat = 0.96
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .opacity(configuration.isPressed ? 0.92 : 1)
             .scaleEffect(x: configuration.isPressed ? scale * 0.995 : 1)
-            .animation(.spring(response: 0.28, dampingFraction: 0.52),
+            .animation(.spring(response: 0.24, dampingFraction: 0.82),
                        value: configuration.isPressed)
             .scaleEffect(y: configuration.isPressed ? scale : 1)
-            .animation(.spring(response: 0.36, dampingFraction: 0.44),
+            .animation(.spring(response: 0.28, dampingFraction: 0.86),
                        value: configuration.isPressed)
     }
 }
 
-// 列表行滑入：行滑进屏幕时从下方 22pt 滑上来 + 淡入 + 微缩放（0.96→1），
-// 前 8 行带一点错开延迟，像一排卡片依次落位；滑出去重置，滑回来再演一次。
-// 只动 offset/opacity/scale 三个 transform，不改布局、不加模糊阴影、
+// 列表行滑入：行第一次出现时从下方 10pt 轻滑上来 + 淡入（不缩放）。
+// 进详情/返回时系统推页动画已经在动，行再大幅错开滑入会叠成重影、
+// 看起来不丝滑（真机视频已验），所以幅度小、延迟短、演过一次不再重演：
+// 滑出去不重置，返回上一页行直接在位，不重新淡入。
+// 只动 offset/opacity 两个 transform，不改布局、不加模糊阴影、
 // 不在滚动时重算行内容，Xs Max 快速滑动也不卡。
 // 不用 iOS 17 的 scrollTransition：Xs Max 是 iOS 16 用不了，且 List 里不一定生效。
 struct ListRowScrollInModifier: ViewModifier {
@@ -325,21 +328,16 @@ struct ListRowScrollInModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(appeared ? 1 : 0)
-            .scaleEffect(appeared ? 1 : 0.96)
-            .offset(y: appeared ? 0 : 22)
+            .offset(y: appeared ? 0 : 10)
             .onAppear {
                 guard !appeared else { return }
-                // 只有靠前的行错开（首屏依次落位）；后面的行滑到时立刻演，
-                // 不带延迟，免得快速滑动时行跟不上手指、看起来像卡
-                let delay = index < 8 ? Double(index) * 0.03 : 0
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)
+                // 只有靠前的行带一点点错开（最多约 0.08 秒），
+                // 后面的行滑到时立刻演，不带延迟跟不上手指
+                let delay = index < 6 ? Double(index) * 0.015 : 0
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.92)
                                 .delay(delay)) {
                     appeared = true
                 }
-            }
-            .onDisappear {
-                // 滑出屏幕就重置，下次滑回来重新滑入；不用动画直接复位
-                appeared = false
             }
     }
 }
@@ -4649,7 +4647,7 @@ struct RecentGamesView: View {
                 VStack(spacing: Tokens.spaceM) {
                     Image(systemName: "clock").font(.system(size: 40))
                         .foregroundColor(.secondary)
-                    Text("最近4天还没有登录的游戏").font(.headline)
+                    Text("还没有游戏记录").font(.headline)
                         .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4703,12 +4701,10 @@ struct RecentGamesView: View {
 
     private func rebuild() {
         let now = Date()
-        let todayStart = Calendar.current.startOfDay(for: now)
-        let cutoff = Calendar.current.date(byAdding: .day, value: -4, to: todayStart) ?? todayStart
         var rows: [(lastLogin: Date, entry: Entry)] = []
         for account in store.accounts {
             for game in account.games
-            where !game.isNotRegistered && game.lastLogin >= cutoff {
+            where !game.isNotRegistered {
                 rows.append((game.lastLogin, Entry(
                     id: "\(account.id.uuidString)-\(game.id.uuidString)",
                     accountID: account.id,
@@ -4984,7 +4980,7 @@ struct AccountDetailView: View {
                         + (result.dnfExactError.map { "\n抗魔准确数没拿到：\($0)" } ?? "")
                 }
             } catch {
-                syncMessage = error.localizedDescription
+                syncMessage = "同步失败，接口可能过期，重新抓一次"
             }
             syncing = false
         }
@@ -5081,20 +5077,6 @@ struct AccountDetailView: View {
                 .buttonStyle(PressSpringButtonStyle(scale: 0.94))
                 .accessibilityLabel("QQ扫码登录查信用分")
                 }
-                if account.creditPlatform == "QQ" {
-                Button { presentGameCenterLogin(accountID: account.id, store: store) { [message = $creditMessage] text in message.wrappedValue = text } } label: {
-                    Text("游戏扫码")
-                        .font(.caption.bold())
-                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        .foregroundColor(.secondary)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(PressSpringButtonStyle(scale: 0.94))
-                .accessibilityLabel("游戏中心单独扫码拿游戏凭证")
-                }
                 if account.creditPlatform != "QQ" {
                 Button { presentCreditLogin(platform: .wx, accountID: account.id, store: store) { [message = $creditMessage] text in message.wrappedValue = text } } label: {
                     Text("微信扫码")
@@ -5110,12 +5092,6 @@ struct AccountDetailView: View {
                 .accessibilityLabel("微信扫码登录查信用分")
                 }
             if let qb = account.qbBalance {
-                Button {
-                    Task {
-                        do { _ = try await store.syncQB(accountID: account.id) }
-                        catch { creditMessage = "Q币没查到：\(error)" }
-                    }
-                } label: {
                 Text("Q币 \(String(format: "%.2f", Double(qb) / 100))")
                     .font(.caption.bold()).foregroundColor(.primary)
                     .contentTransition(.numericText())
@@ -5123,24 +5099,12 @@ struct AccountDetailView: View {
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Tokens.cardBackground(dark: colorScheme == .dark))
                     .clipShape(Capsule())
-                }
-                .buttonStyle(PressSpringButtonStyle(scale: 0.94))
-                .disabled(!store.qbSeparateIDs.contains(account.id))
-                .opacity(store.qbSeparateIDs.contains(account.id) ? 1 : 0.85)
             } else if account.creditPlatform == "QQ" {
-                Button {
-                    Task {
-                        do { _ = try await store.syncQB(accountID: account.id) }
-                        catch { creditMessage = "Q币没查到：\(error)" }
-                    }
-                } label: {
-                    Text("Q币 --")
-                        .font(.caption.bold()).foregroundColor(.secondary)
-                        .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
-                }
-                .buttonStyle(PressSpringButtonStyle(scale: 0.94))
+                Text("Q币 --")
+                    .font(.caption.bold()).foregroundColor(.secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Tokens.cardBackground(dark: colorScheme == .dark))
+                    .clipShape(Capsule())
             }
             }
             if let updated = account.creditUpdatedAt {
@@ -7262,7 +7226,7 @@ enum CKFetcher {
         do {
             let (d, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                throw CKError.expired("HTTP \(http.statusCode)")
+                throw CKError.expired("接口过期，重新抓一次")
             }
             data = d
         } catch let error as CKError {
@@ -7502,8 +7466,7 @@ enum QQGameFetcher {
             let (data, resp) = try await URLSession.shared.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             guard status == 200 else {
-                throw CKError.expired("直发HTTP \(status): "
-                    + String(String(decoding: data.prefix(120), as: UTF8.self)))
+                throw CKError.expired("接口过期，重新抓一次")
             }
             let parsed = try parse(data)
             total = parsed.total
@@ -9568,14 +9531,13 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
     var pendingMessage: String?
     vc.onLoginSuccess = { cookie, diagnostic in
         Task { @MainActor in
-            let diag = diagnostic.map { "\n\($0)" } ?? ""
             do {
                 try store.saveQQCredit(cookie: cookie, accountID: accountID)
                 store.setCreditPlatform(platform == .qq ? "QQ" : "微信", accountID: accountID)
                 let score = try await store.syncCredit(accountID: accountID)
-                pendingMessage = "登录信息已授权，信用分 \(score)。以后点信用分直接查、点同步游戏时间拉游戏，不用再扫。" + diag
+                pendingMessage = "登录信息已授权，信用分 \(score)。"
             } catch {
-                pendingMessage = "登录凭证已保存，但这次查分没成功：\(error.localizedDescription)。关掉后点信用分再试一次。" + diag
+                pendingMessage = "登录凭证已保存，但这次查分没成功。关掉后点信用分再试一次。"
             }
         }
     }
@@ -9600,7 +9562,6 @@ func presentGameCenterLogin(accountID: UUID, store: AppStore,
     var pendingMessage: String?
     vc.onLoginSuccess = { cookie, diagnostic in
         Task { @MainActor in
-            let diag = diagnostic.map { "\n\($0)" } ?? ""
             var merged = QQCreditWebSession.parseCookie(cookie)
             if let old = QQCreditStore.load(accountID: accountID)?.cookie {
                 for (k, v) in QQCreditWebSession.parseCookie(old)
@@ -9614,11 +9575,11 @@ func presentGameCenterLogin(accountID: UUID, store: AppStore,
             do {
                 try store.saveQQCredit(cookie: mergedString, accountID: accountID)
                 store.setCreditPlatform("QQ", accountID: accountID)
-                pendingMessage = (merged["gc_p_skey"] != nil
+                pendingMessage = merged["gc_p_skey"] != nil
                     ? "游戏中心凭证已保存，点同步游戏时间试。"
-                    : "这次没拿到游戏中心凭证。") + diag
+                    : "这次没拿到游戏中心凭证。"
             } catch {
-                pendingMessage = "保存失败：\(error.localizedDescription)" + diag
+                pendingMessage = "保存失败。"
             }
         }
     }
@@ -10023,7 +9984,7 @@ struct CKPasteView: View {
                               ? "checkmark.circle.fill" : "circle")
                             .foregroundColor(store.hasCreditCK(accountID: accountID) ? .green : .secondary)
                         Text(store.hasCreditLink(accountID: accountID) ? "已存信用分接口"
-                             : (store.hasQQCredit(accountID: accountID) ? "已存QQ登录查信用分"
+                             : (store.hasQQCredit(accountID: accountID) ? "已存扫码登录查信用分"
                                 : "没存信用分接口"))
                             .foregroundColor(.secondary)
                     }
@@ -10167,7 +10128,7 @@ struct CKPasteView: View {
                 workingCredit = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
             } catch {
-                creditMessage = error.localizedDescription
+                creditMessage = "查分失败，授权可能过期，请重新扫码授权"
                 workingCredit = false
             }
         }

@@ -569,7 +569,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 这次按 exe 原参数走。收 gamecenter 域 p_skey/pt4_token 存 gc_。
     private func startGameCenterLogin() {
         inGameCenterPhase = true
-        showCover(text: "正在同步游戏中心…")
+        showCover(text: "正在同步…")
         let timeout = DispatchWorkItem { [weak self] in
             guard let self else { return }
             if self.exchangeDiagnostic == nil {
@@ -923,15 +923,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
             finishLogin()
             return
         }
-        // QQ：先存信用分那份，再自动走游戏中心登录拿 gc_p_skey
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            guard let self, !self.reportedLogin,
-                  !self.inGameCenterPhase else { return }
-            self.collectCookies { cookies in
-                self.creditCookies = cookies
-                self.startGameCenterLogin()
-            }
-        }
+        finishLogin()
     }
 
 
@@ -1005,7 +997,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
 
     private func setQRDiag(_ text: String) {
         DispatchQueue.main.async { [weak self] in
-            self?.qrDiagLabel?.text = text
+            self?.qrDiagLabel?.text = nil
         }
     }
 
@@ -1362,7 +1354,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         await MainActor.run { [weak self] in
             guard let self else { return }
             self.creditCookies = byName
-            self.startGameCenterLogin()
+            self.finishLogin()
         }
     }
 
