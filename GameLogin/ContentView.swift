@@ -817,6 +817,93 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // 用户定：变化通知改用历史分接口 user_report，不再只跟上次比。
+    // 历史条目按日期排序，相邻两条分数不同就存一条通知；
+    // 同账号同日期同新分已存过的不重复存。返回存了几条。
+    @discardableResult
+    func addHistoryCreditNotices(accountID: UUID, name: String,
+                                 entries: [(date: Date, score: Int)]) -> Int {
+        let sorted = entries.sorted { $0.date < $1.date }
+        var added = 0
+        for i in sorted.indices.dropFirst() {
+            let old = sorted[i - 1], new = sorted[i]
+            guard old.score != new.score else { continue }
+            let exists = creditNotices.contains {
+                $0.accountID == accountID && $0.newScore == new.score
+                    && Calendar.current.isDate($0.date, inSameDayAs: new.date)
+            }
+            guard !exists else { continue }
+            creditNotices.insert(
+                CreditChangeNotice(accountID: accountID, accountName: name,
+                                   oldScore: old.score, newScore: new.score,
+                                   date: new.date), at: 0)
+            added += 1
+        }
+        if creditNotices.count > 100 {
+            creditNotices.removeLast(creditNotices.count - 100)
+        }
+        return added
+    }
+
+    // 拉历史分：wx.gamesafe.qq.com/api/plat/user_report，带信用分 Cookie。
+    // 字段名未在真机核对过：递归找带分数和日期的条目，找不到返回空，
+    // 调用方退回旧的跟上次对比，不猜着硬写死字段。
+    func fetchCreditHistory(accountID: UUID) async -> [(date: Date, score: Int)] {
+        let cookie = QQCreditStore.load(accountID: accountID)?.cookie
+            ?? CreditStore.load(accountID: accountID)?.cookie
+        guard let cookie, !cookie.isEmpty,
+              let url = URL(string: "https://wx.gamesafe.qq.com/api/plat/user_report")
+        else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data)
+        else { return [] }
+        var entries: [(date: Date, score: Int)] = []
+        func scoreOf(_ dict: [String: Any]) -> Int? {
+            for key in ["total_score", "credit_score", "score", "creditScore"] {
+                if let n = dict[key] as? NSNumber { return n.intValue }
+                if let s = dict[key] as? String, let v = Int(s) { return v }
+            }
+            return nil
+        }
+        func dateOf(_ dict: [String: Any]) -> Date? {
+            for key in ["date", "time", "day", "create_time", "update_time",
+                        "record_date", "stat_date"] {
+                if let n = dict[key] as? NSNumber {
+                    let v = n.doubleValue
+                    return Date(timeIntervalSince1970: v > 1e12 ? v / 1000 : v)
+                }
+                if let s = dict[key] as? String {
+                    let f = DateFormatter()
+                    f.locale = Locale(identifier: "en_US_POSIX")
+                    for fmt in ["yyyy-MM-dd", "yyyy/MM/dd", "yyyy-MM-dd HH:mm:ss",
+                                "yyyyMMdd"] {
+                        f.dateFormat = fmt
+                        if let d = f.date(from: String(s.prefix(fmt.count))) {
+                            return d
+                        }
+                    }
+                }
+            }
+            return nil
+        }
+        func walk(_ value: Any) {
+            if let dict = value as? [String: Any] {
+                if let s = scoreOf(dict), let d = dateOf(dict) {
+                    entries.append((d, s))
+                }
+                dict.values.forEach(walk)
+            } else if let arr = value as? [Any] {
+                arr.forEach(walk)
+            }
+        }
+        walk(root)
+        return entries
+    }
+
     // 点开小铃铛看过就全标已读，红点清零；记录本身留着能回看
     func markAllCreditNoticesRead() {
         guard creditNotices.contains(where: { !$0.isRead }) else { return }
@@ -1015,6 +1102,13 @@ final class AppStore: ObservableObject {
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].lastLogin = Date()
         accounts[a].games[g].notRegistered = nil
+    }
+    // 不小心点到记录：撤销恢复点之前的日期和没注册标记
+    func undoRecord(accountID: UUID, gameID: UUID, date: Date, notRegistered: Bool?) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID }),
+              let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
+        accounts[a].games[g].lastLogin = date
+        accounts[a].games[g].notRegistered = notRegistered
     }
     func addGame(accountID: UUID, name: String, iconURL: String?, lastLogin: Date) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
@@ -3507,11 +3601,18 @@ struct ContentView: View {
         for account in store.accounts
         where store.hasCreditCK(accountID: account.id) {
             let oldScore = account.creditScore
-            guard let newScore = try? await store.syncCredit(accountID: account.id),
-                  let oldScore else { continue }
-            store.addCreditNotice(
-                accountID: account.id, name: account.name,
-                oldScore: oldScore, newScore: newScore)
+            guard let newScore = try? await store.syncCredit(accountID: account.id)
+            else { continue }
+            // 变化通知优先用历史分接口；拉不到历史才退回跟上次比
+            let history = await store.fetchCreditHistory(accountID: account.id)
+            if history.count >= 2 {
+                store.addHistoryCreditNotices(
+                    accountID: account.id, name: account.name, entries: history)
+            } else if let oldScore {
+                store.addCreditNotice(
+                    accountID: account.id, name: account.name,
+                    oldScore: oldScore, newScore: newScore)
+            }
         }
     }
     guard store.autoSyncEnabled,
@@ -4363,7 +4464,7 @@ struct LowCreditChip: View {
     }
 }
 
-// 信用分六档颜色：0-99红、100-150橙、151-249黄绿、250-300绿、301-350青、350以上青到蓝渐变
+// 信用分六档颜色：0-99红、100-150橙、151-249黄绿、250-300绿、301-349青、350及以上青到蓝渐变
 func creditScoreStyle(_ score: Int) -> AnyShapeStyle {
     switch score {
     case ..<100:
@@ -4374,7 +4475,7 @@ func creditScoreStyle(_ score: Int) -> AnyShapeStyle {
         return AnyShapeStyle(Color(red: 170/255, green: 220/255, blue: 40/255))
     case 250...300:
         return AnyShapeStyle(Color(red: 60/255, green: 210/255, blue: 90/255))
-    case 301...350:
+    case 301...349:
         return AnyShapeStyle(Color(red: 30/255, green: 200/255, blue: 170/255))
     default:
         return AnyShapeStyle(LinearGradient(
@@ -4385,10 +4486,10 @@ func creditScoreStyle(_ score: Int) -> AnyShapeStyle {
 }
 
 // 信用分胶囊文字颜色：橙/黄绿/绿/青四档底色偏浅，白字看不清（如217黄绿档），
-// 用深色字；红档和350以上渐变底色够深，保留白字。首页胶囊和详情页共用
+// 用深色字；红档和350及以上渐变底色够深，保留白字。首页胶囊和详情页共用
 func creditScoreTextColor(_ score: Int) -> Color {
     switch score {
-    case 100...350:
+    case 100...349:
         return Color(red: 20/255, green: 35/255, blue: 20/255)
     default:
         return .white
@@ -4606,6 +4707,7 @@ struct AccountDetailView: View {
     @State private var showAdd = false
     @State private var toDelete: GameItem?
     @State private var justRecorded: UUID?
+    @State private var undoInfo: (gameID: UUID, date: Date, notRegistered: Bool?)?
     @State private var editingGame: GameItem?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
@@ -5107,18 +5209,32 @@ struct AccountDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
             Button {
+                if justRecorded == item.id, let undo = undoInfo,
+                   undo.gameID == item.id {
+                    // 不小心点到：5 秒内再点一次撤销，恢复原日期
+                    store.undoRecord(accountID: accountID, gameID: item.id,
+                                     date: undo.date,
+                                     notRegistered: undo.notRegistered)
+                    justRecorded = nil
+                    undoInfo = nil
+                    return
+                }
                 Haptics.success()
+                undoInfo = (item.id, item.lastLogin, item.notRegistered)
                 store.record(accountID: accountID, gameID: item.id)
                 justRecorded = item.id
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    if justRecorded == item.id { justRecorded = nil }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    if justRecorded == item.id {
+                        justRecorded = nil
+                        undoInfo = nil
+                    }
                 }
             } label: {
                 HStack(spacing: Tokens.spaceXS) {
                     if justRecorded == item.id {
-                        Image(systemName: "checkmark")
+                        Image(systemName: "arrow.uturn.backward")
                     }
-                    Text(justRecorded == item.id ? "已记录" : "记录")
+                    Text(justRecorded == item.id ? "撤销" : "记录")
                 }
                 .font(.subheadline.bold())
                 .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
@@ -7190,25 +7306,40 @@ enum CKFetcher {
         } catch {
             return (nil, error.localizedDescription)
         }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let dataDict = root["data"] as? [String: Any],
-              let base = dataDict["data_center_base_info"] as? [String: Any],
-              let list = base["item_list"] as? [[String: Any]] else {
+        // 真机响应 data 里先是 head_info，抗魔值不在固定路径：
+        // 递归找 name=抗魔值 的条目，不写死层级
+        guard let root = try? JSONSerialization.jsonObject(with: data) else {
             return (nil, "响应不是预期数据：\(bodyPrefix(data))")
         }
-        for item in list where (item["name"] as? String) == "抗魔值" {
-            if let v = item["value"] as? String, !v.isEmpty, v != "-" {
-                return (v, nil)
-            }
-            if let num = item["value"] as? NSNumber {
-                return (num.stringValue, nil)
+        var found: String?
+        func walk(_ value: Any) {
+            guard found == nil else { return }
+            if let dict = value as? [String: Any] {
+                if (dict["name"] as? String) == "抗魔值" {
+                    if let v = dict["value"] as? String, !v.isEmpty, v != "-" {
+                        found = v; return
+                    }
+                    if let num = dict["value"] as? NSNumber {
+                        found = num.stringValue; return
+                    }
+                }
+                dict.values.forEach(walk)
+            } else if let arr = value as? [Any] {
+                arr.forEach(walk)
             }
         }
+        walk(root)
+        if let found { return (found, nil) }
         return (nil, "响应里没有抗魔值：\(bodyPrefix(data))")
     }
 
     private static func bodyPrefix(_ data: Data) -> String {
-        String(String(decoding: data.prefix(400), as: UTF8.self).prefix(120))
+        var text = String(decoding: data.prefix(400), as: UTF8.self)
+        // 诊断里打码 openid，别把账号标识露在弹窗截图里
+        text = text.replacingOccurrences(
+            of: "\"openid\":\"[^\"]+\"", with: "\"openid\":\"***\"",
+            options: .regularExpression)
+        return String(text.prefix(120))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
@@ -7568,7 +7699,22 @@ enum QQGameFetcher {
         let uin = (cookies["uin"] ?? cookies["p_uin"] ?? "")
             .filter { $0.isNumber }
         guard !uin.isEmpty else { throw CKError.expired("没QQ号") }
-        let openkey = cookies["gc_p_skey"] ?? cookies["p_skey"] ?? cookies["skey"] ?? ""
+        // 用户定：信用分和Q币用同一把扫码钥匙，游戏另外查。
+        // 先试 qb 软件同款接口 my.pay.qq.com（带信用分 Cookie 直发），
+        // 拿不到再退回 unipay 接口。
+        if let url = URL(string: "https://my.pay.qq.com/cgi-bin/personal/"
+                          + "balance_query_sortflow.cgi?items=qb,qd") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+            req.setValue("https://my.pay.qq.com/", forHTTPHeaderField: "Referer")
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let qb = parseQB(data) {
+                return qb
+            }
+        }
+        let openkey = cookies["p_skey"] ?? cookies["skey"] ?? ""
         var comps = URLComponents(string: "https://api.unipay.qq.com/v1/r/1450000186/wechat_query")!
         comps.queryItems = [
             URLQueryItem(name: "cmd", value: "4"),
@@ -7606,9 +7752,22 @@ enum QQGameFetcher {
     }
 
     private static func parseQB(_ data: Data) -> Int? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let qb = (root["qb_balance"] as? NSNumber)?.intValue else { return nil }
-        return qb
+        // 响应可能是 JSON，也可能是 JSONP 包一层；qb_balance 可能是数字或字符串
+        var text = String(decoding: data, as: UTF8.self)
+        if let s = text.firstIndex(of: "{"), let e = text.lastIndex(of: "}") {
+            text = String(text[s...e])
+        }
+        guard let root = try? JSONSerialization.jsonObject(
+                with: Data(text.utf8)) as? [String: Any] else { return nil }
+        func find(_ dict: [String: Any]) -> Int? {
+            if let n = dict["qb_balance"] as? NSNumber { return n.intValue }
+            if let s = dict["qb_balance"] as? String { return Int(s) }
+            for v in dict.values {
+                if let d = v as? [String: Any], let r = find(d) { return r }
+            }
+            return nil
+        }
+        return find(root)
     }
 
     @MainActor
