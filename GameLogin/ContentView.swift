@@ -7530,6 +7530,13 @@ enum QQGameFetcher {
                     string: "https://static.gamecenter.qq.com/")!))
                 try? await Task.sleep(nanoseconds: 4_000_000_000)
                 guard !self.finished, !self.startedFetch else { return }
+                // 不在 static 页不发请求（登录页发必跨域失败），
+                // 重新跳 static，等 didCommit/didFinish 触发
+                guard webView.url?.host == "static.gamecenter.qq.com" else {
+                    webView.load(URLRequest(url: URL(
+                        string: "https://static.gamecenter.qq.com/")!))
+                    return
+                }
                 self.startedFetch = true
                 await self.fetchAllPages(webView)
             }
@@ -7538,7 +7545,19 @@ enum QQGameFetcher {
         // 页面可能想唤起 QQ App（mqqapi 等 scheme），一律拦下留在网页里
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            let scheme = navigationAction.request.url?.scheme?.lowercased() ?? ""
+            let url = navigationAction.request.url
+            let scheme = url?.scheme?.lowercased() ?? ""
+            // 106 版真机：youxi 没认登录跳 ui.ptlogin2 登录页，
+            // 在登录页 fetch 跨域 Load failed。拦下登录跳转，直接去 static
+            if let host = url?.host, host.contains("ptlogin") {
+                decisionHandler(.cancel)
+                if !wentStatic {
+                    wentStatic = true
+                    webView.load(URLRequest(url: URL(
+                        string: "https://static.gamecenter.qq.com/")!))
+                }
+                return
+            }
             decisionHandler(scheme == "http" || scheme == "https" || scheme == "about"
                             ? .allow : .cancel)
         }
