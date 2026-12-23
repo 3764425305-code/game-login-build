@@ -792,6 +792,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
 final class AppStore: ObservableObject {
     @Published var accounts: [WeChatAccount] = [] { didSet { scheduleSave() } }
     @Published var lastQBDiag: String?
+    @Published var qbSeparateIDs: Set<UUID> = []
     // 已存 CK 的微信号 id 集合（CK 本体存钥匙串，不进 accounts.json）
     @Published var ckAccountIDs: Set<UUID> = []
     // 已存信用分链接的微信号 id 集合（凭证本体存钥匙串，与游戏 CK 分开）
@@ -1504,8 +1505,10 @@ final class AppStore: ObservableObject {
                     }
                     lastQBDiag = nil
                 } catch { lastQBDiag = "\(error)" }
+                qbSeparateIDs.remove(accountID)
                 return try applyCreditScore(result.score, accountID: accountID)
             } catch {
+                qbSeparateIDs.insert(accountID)
                 // 信用分失效也单独查一次Q币
                 if let qb = try? await QQGameFetcher.fetchQB(cookie: cookie),
                    let a = accounts.firstIndex(where: { $0.id == accountID }) {
@@ -5124,6 +5127,8 @@ struct AccountDetailView: View {
                     .clipShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle(scale: 0.94))
+                .disabled(!store.qbSeparateIDs.contains(account.id))
+                .opacity(store.qbSeparateIDs.contains(account.id) ? 1 : 0.85)
             } else if account.creditPlatform == "QQ" {
                 Button {
                     Task {
