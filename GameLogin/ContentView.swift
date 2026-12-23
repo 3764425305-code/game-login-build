@@ -3811,7 +3811,6 @@ struct ContentView: View {
         // 不显示超60天；名字优先完整显示
         HStack(alignment: .center, spacing: Tokens.spaceM) {
             AvatarView(account: account)
-                .matchedGeometryEffect(id: account.id, in: avatarNamespace)
                 .frame(width: Tokens.avatarSize, height: Tokens.avatarSize)
                 .fixedSize()
                 .layoutPriority(2)
@@ -5045,20 +5044,12 @@ struct AccountDetailView: View {
                 .scaleEffect(1 - 0.55 * progress)
                 .opacity(1 - progress)
                 Spacer(minLength: 0)
-                Group {
-                    if let avatarNamespace {
-                        AvatarView(account: account, size: 76, round: true)
-                            .matchedGeometryEffect(id: account.id, in: avatarNamespace)
-                    } else {
-                        AvatarView(account: account, size: 76, round: true)
-                    }
-                }
+                AvatarView(account: account, size: 76, round: true)
                 .frame(width: 76, height: 76)
-                .scaleEffect((avatarAppeared ? 1 : 0.55) * (1 + 0.18 * sin(progress * .pi)))
-                .opacity(avatarAppeared ? 1 : 0)
-                .offset(y: avatarAppeared ? 0 : -24)
+                .scaleEffect((avatarAppeared ? 1 : 0.68) * (1 + 0.18 * sin(progress * .pi)))
+                .offset(x: avatarAppeared ? 0 : -150, y: avatarAppeared ? 0 : -30)
                 .onAppear {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                    withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) {
                         avatarAppeared = true
                     }
                 }
