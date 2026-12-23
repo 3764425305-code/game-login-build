@@ -1,0 +1,28 @@
+name: GameLogin iOS Build
+on:
+  push:
+    branches: [game-login-build]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: xcodebuild -version
+      - name: Archive unsigned
+        run: |
+          xcodebuild -project GameLogin.xcodeproj -scheme GameLogin -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/GameLogin.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+      - name: Package IPA
+        run: |
+          APP_PATH="build/GameLogin.xcarchive/Products/Applications/GameLogin.app"
+          test -d "$APP_PATH" || { ls -R build; exit 1; }
+          plutil -p "$APP_PATH/Info.plist" | grep -E 'CFBundleIdentifier|CFBundleShortVersionString|MinimumOSVersion|CFBundleDisplayName'
+          rm -rf Payload GameLogin-unsigned.ipa
+          mkdir Payload && cp -R "$APP_PATH" Payload/
+          zip -r GameLogin-unsigned.ipa Payload
+          ls -lh GameLogin-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameLogin-unsigned-ipa
+          path: GameLogin-unsigned.ipa
+          if-no-files-found: error
