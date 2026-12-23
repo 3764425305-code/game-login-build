@@ -1423,7 +1423,8 @@ final class AppStore: ObservableObject {
 
     // 粘贴整条链接或 cURL 文本，解析出链接+Cookie 存钥匙串
     func saveCK(accountID: UUID, text: String) throws {
-        let credential = try CKParser.parse(text)
+        let credential = text.contains("get-recent-play-game")
+            ? try CKParser.parseQQ(text) : try CKParser.parse(text)
         try CKStore.save(credential, accountID: accountID)
         ckAccountIDs.insert(accountID)
     }
@@ -1572,7 +1573,11 @@ final class AppStore: ObservableObject {
     func fetchCKCandidates(accountID: UUID) async throws -> CKSyncFetchResult {
         let fetched: [CKGame]
         var dnfExactError: String?
-        if let credential = CKStore.load(accountID: accountID) {
+        if let credential = CKStore.load(accountID: accountID),
+           credential.url.contains("gamecenter.qq.com"),
+           let cookie = credential.cookie, cookie.contains("skey=") {
+            fetched = try await QQGameFetcher.fetch(cookie: cookie)
+        } else if let credential = CKStore.load(accountID: accountID) {
             let r = try await CKFetcher.fetch(credential)
             fetched = r.games
             dnfExactError = r.dnfExactError
@@ -4910,9 +4915,9 @@ struct AccountDetailView: View {
             }
             .buttonStyle(PressSpringButtonStyle())
             .accessibilityLabel("接口同步游戏时间")
-            if store.hasCK(accountID: accountID) {
+            if store.hasCK(accountID: accountID) || account.creditPlatform == "QQ" {
                 Button { showCKPaste = true } label: {
-                    Text("换接口")
+                    Text(store.hasCK(accountID: accountID) ? "换接口" : "手动填接口")
                         .font(.subheadline).fontWeight(.semibold)
                         .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
                         .padding(.horizontal, 16)
@@ -6976,6 +6981,15 @@ enum CKParser {
         }
         return CKCredential(url: urlString, cookie: cookie,
                             session: headerValue("x-wxgame-session", in: text))
+    }
+
+    // QQ 游戏 cURL（get-recent-play-game）：只取 Cookie，同步时走 QQGameFetcher
+    static func parseQQ(_ text: String) throws -> CKCredential {
+        guard let cookie = headerValue("Cookie", in: text),
+              cookie.contains("skey=") else { throw CKError.badText }
+        return CKCredential(
+            url: "https://w.gamecenter.qq.com/v1/cgi-bin/mygame/get-recent-play-game",
+            cookie: cookie, session: nil)
     }
 
     private static func headerValue(_ name: String, in text: String) -> String? {
@@ -10126,8 +10140,8 @@ struct CKPasteView: View {
     }
 
     private func saveGameAndSync() {
-        guard gameText.contains("getmygamelist") else {
-            gameMessage = "没认出链接，粘游戏 cURL（getmygamelist）整条进来；信用分 cURL 粘下面信用分接口那块"
+        guard gameText.contains("getmygamelist") || gameText.contains("get-recent-play-game") else {
+            gameMessage = "没认出链接，微信粘 getmygamelist、QQ粘 get-recent-play-game 整条进来；信用分 cURL 粘下面那块"
             return
         }
         workingGame = true
