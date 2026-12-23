@@ -2984,10 +2984,11 @@ struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
     }
 
     var body: some View {
-        // 用原生 Button 不用 onTapGesture：列表滚动/横滑时系统自动取消
-        // 这次点按（右滑松手不打开），且不抢滚动和左滑删除
-        Button {
-            isActive = true
+        // 直接用系统 NavigationLink：点一下就进详情。
+        // 之前 Button + 隐藏 NavigationLink(isActive) 在真机上点按被吃掉，
+        // 只能滑动和长按，进不了详情。
+        NavigationLink {
+            destination()
         } label: {
             HStack(spacing: Tokens.spaceS) {
                 label()
@@ -2997,17 +2998,7 @@ struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
             }
             .contentShape(Rectangle())
         }
-        // 卡片按压回弹：按下微缩、松手弹簧过冲放大一下；
-        // 只动 transform 不改布局，滚动/左滑删除不受影响
-        .buttonStyle(PressSpringButtonStyle(scale: 0.985))
-        .background {
-            NavigationLink(isActive: $isActive) {
-                destination()
-            } label: {
-                EmptyView()
-            }
-            .opacity(0)
-        }
+        .buttonStyle(.plain)
     }
 }
 
