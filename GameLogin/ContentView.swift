@@ -2511,17 +2511,19 @@ struct AvatarView: View {
     }
 
     var body: some View {
-        Group {
-            if let image {
-                // 放大裁边只给详情圆头像去白边，列表方头像不放大免得缺边
-                Image(uiImage: image).resizable().scaledToFill()
-                    .scaleEffect(round ? 1.12 : 1)
-            } else {
-                DefaultAvatarView(size: size, platform: account.creditPlatform)
+        // 定死方形框再填图裁剪，头像不变形不缺边
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                        .scaleEffect(round ? 1.12 : 1)
+                } else {
+                    DefaultAvatarView(size: size, platform: account.creditPlatform)
+                }
             }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: (round || account.creditPlatform == "QQ") ? size / 2 : min(Tokens.radius, size * 0.28)))
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: (round || account.creditPlatform == "QQ") ? size / 2 : min(Tokens.radius, size * 0.28)))
         // 没命中缓存时后台读盘解码，不在行渲染时同步读
         .task(id: account.avatarFileName) {
             guard loadedKey != account.avatarFileName else { return }
