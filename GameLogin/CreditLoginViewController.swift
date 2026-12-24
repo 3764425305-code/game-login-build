@@ -307,6 +307,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         (function(){
           if(window.__qrOnlyTimer) return;
           if(location.hostname.indexOf('gamecredit')>=0) return;
+          if(location.hostname==='game.weixin.qq.com') return;
           if(location.hostname.indexOf('gamecenter')>=0) return;
           if(location.hostname.indexOf('gamesafe')>=0) return;
           function findQR(){
@@ -892,11 +893,13 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
 
 
     private func tryWeChatGameSync() {
-        showCover(text: "正在试同步游戏…")
+        // 直接打开游戏中心个人页：出二维码就再扫一次登录游戏中心，
+        // 不盖白，页面自己维护票据
+        hideCover()
         if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
             webView.load(URLRequest(url: url))
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25.0) { [weak self] in
             guard let self else { return }
             // profile 页跳转后地址上也可能带票据，一起抓
             if let url = self.webView.url,
