@@ -4824,7 +4824,7 @@ struct LowCreditChip: View {
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 7))
-            Text("信用分不足").font(.system(size: 9, weight: .bold)).lineLimit(1)
+            Text("信用分不足").font(.system(size: 10, weight: .bold)).lineLimit(1)
         }
         .foregroundColor(.white)
         .padding(.horizontal, 5).padding(.vertical, 1.5)
@@ -4891,7 +4891,7 @@ struct SocialRestrictedChip: View {
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "person.2.slash").font(.system(size: 7))
-            Text("限制社交").font(.system(size: 9, weight: .bold)).lineLimit(1)
+            Text("限制社交").font(.system(size: 10, weight: .bold)).lineLimit(1)
         }
         .foregroundColor(.white)
         .padding(.horizontal, 5).padding(.vertical, 1.5)
@@ -4905,7 +4905,7 @@ struct SocialRestrictedChip: View {
 // 账号黑号黑色小胶囊：信用分够但奖励领不了，手动标手动取消
 struct AccountBlockedChip: View {
     var body: some View {
-        Text("⊘ 黑号").font(.caption.bold())
+        Text("⊘ 黑号").font(.system(size: 10, weight: .bold))
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .foregroundColor(.white)
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
