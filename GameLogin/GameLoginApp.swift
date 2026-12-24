@@ -2,10 +2,9 @@ import SwiftUI
 
 @main
 struct GameLoginApp: App {
-    @StateObject private var store = AppStore()
     var body: some Scene {
         WindowGroup {
-            ContentView().environmentObject(store)
+            ContentView()
                 .tint(Tokens.primary(dark: false))
         }
     }
