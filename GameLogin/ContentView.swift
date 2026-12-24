@@ -5703,6 +5703,8 @@ enum ProfileScreenshotRecognizer {
         if c.string.contains(where: { $0.isNumber }) && hasUpper {
             score += 0.15
         }
+        // s1mple 被认成 $1mple：名字里带 $ 多半是 s 认错，扣分
+        if c.string.contains("$") { score -= 0.6 }
         return score
     }
 
