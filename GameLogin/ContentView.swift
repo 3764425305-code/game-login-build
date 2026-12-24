@@ -5697,7 +5697,11 @@ enum ProfileScreenshotRecognizer {
         // KOko 这种大小写乱混多半认错；全小写/全大写/首字母大写更可信
         if hasUpper && hasLower {
             let rest = letters.dropFirst()
-            if rest.contains(where: { $0.isUppercase }) { score -= 0.25 }
+            if rest.contains(where: { $0.isUppercase }) { score -= 0.6 }
+        }
+        // m0NESY 这类带数字的名字，候选里有数字的更可信
+        if c.string.contains(where: { $0.isNumber }) && hasUpper {
+            score += 0.15
         }
         return score
     }
