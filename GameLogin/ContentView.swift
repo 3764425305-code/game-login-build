@@ -418,9 +418,11 @@ struct LiquidToggle: View {
     var hint: String
     @Environment(\.colorScheme) var colorScheme
     @State private var stretching = false
+    @State private var pressed = false
 
     var body: some View {
         Button {
+            Haptics.tap()
             // 一次滑过去：拉伸和滑动同一个动画，不分两段，免得看着一顿一顿
             withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
                 stretching = true
@@ -439,13 +441,19 @@ struct LiquidToggle: View {
                     .frame(width: 52, height: 30)
                 Capsule()
                     .fill(Color.white)
-                    .frame(width: stretching ? 32 : 26, height: 26)
-                    .offset(x: isOn ? (stretching ? 18 : 24) : 2)
+                    .frame(width: pressed ? 31 : (stretching ? 32 : 26), height: 26)
+                    .offset(x: isOn ? (pressed ? 19 : (stretching ? 18 : 24)) : 2)
             }
             .frame(width: 52, height: 30)
             .contentShape(Capsule())
+            // 按钮反馈：按下去缩小，松手弹回再滑
+            .scaleEffect(pressed ? 0.92 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.62), value: pressed)
         }
         .buttonStyle(.plain)
+        .onLongPressGesture(minimumDuration: 0, pressing: { pressing in
+            pressed = pressing
+        }, perform: {})
         .accessibilityLabel(label)
         .accessibilityValue(isOn ? "开" : "关")
         .accessibilityHint(hint)
