@@ -446,6 +446,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         config.userContentController.add(WeakScriptMessageHandler(self), name: "qrReady")
 
         webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -1576,6 +1577,11 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                    "auth_session_id", "openid", "build_version"].contains(item.name) {
                 if let v = item.value, !v.isEmpty { wxGameTicket[item.name] = v }
             }
+        }
+        if let scheme = navigationAction.request.url?.scheme?.lowercased(),
+           !["http", "https", "about", "data", "blob"].contains(scheme) {
+            decisionHandler(.cancel)
+            return
         }
         decisionHandler(.allow)
     }
