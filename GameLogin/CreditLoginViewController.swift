@@ -42,6 +42,8 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     private var webView: WKWebView!
     private var closeButton: UIButton?
     private var reportedLogin = false
+    private var wxGameFirst = false
+    private var wxGameCK: [String: String] = [:]
     private var coverView: UIView?
     // QQ 两段登录：先 ptlogin 扫码落信用分详情页（85 版 graph 扫码的
     // superkey 真机不被 jump 认、同步仍 403 没 gc_p_skey，故换 exe 入口），
@@ -504,9 +506,10 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
             qrTask = Task { [weak self] in await self?.runNativeQRLogin() }
             return
         }
-        let u = Self.loginURL(for: platform)
-        print("[扫码登录] 加载 URL: \(u.absoluteString)")
-        webView.load(URLRequest(url: u))
+        // 微信先游戏中心抓 ck，再信用分（参照 CK.swift 顺序）
+        wxGameFirst = true
+        webView.load(URLRequest(url: URL(string:
+            "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html")!))
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -897,9 +900,16 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
 
 
     private func tryWeChatGameSync() {
-        // 直接打开游戏中心个人页：出二维码就再扫一次登录游戏中心，
-        // 不盖白，页面自己维护票据
         hideCover()
+        if !wxGameCK.isEmpty {
+            let cookie = wxGameCK.map { "\($0.key)=\($0.value)" }
+                .joined(separator: "; ")
+            onWeChatGameCK?(
+                "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist",
+                cookie, true)
+            dismiss(animated: true)
+            return
+        }
         if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
             webView.load(URLRequest(url: url))
         }
@@ -990,6 +1000,22 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hideCover()
         guard let url = webView.url, let host = url.host else { return }
+        if wxGameFirst {
+            webView.configuration.websiteDataStore.httpCookieStore
+                .getAllCookies { [weak self] cookies in
+                    guard let self, self.wxGameFirst else { return }
+                    let wx = cookies.filter { $0.domain.contains("weixin.qq.com") }
+                    guard wx.contains(where: { $0.name == "ck" && !$0.value.isEmpty })
+                    else { return }
+                    for c in wx { self.wxGameCK[c.name] = c.value }
+                    self.wxGameFirst = false
+                    DispatchQueue.main.async {
+                        self.webView.load(URLRequest(
+                            url: Self.loginURL(for: .wx)))
+                    }
+                }
+            return
+        }
         if inGameCenterPhase { return }
         // QQ ptlogin 落 credit.gamesafe.qq.com 信用分详情页，
         // 微信落 gamecredit.qq.com#/creditDetails；两者都算扫码成功
