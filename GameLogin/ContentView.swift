@@ -4246,6 +4246,13 @@ struct MyView: View {
                 .padding(.bottom, 50)
             }
             .pageBackground()
+            // 禁止内容钻到液态玻璃导航底下叠加：我的页滚动区停在导航上方，
+            // 导出备份按钮不进玻璃底下，点导航时后面的字不会被扭得像在动。
+            // 碎屏机自定义导航已有 safeAreaInset 让位，不再加，免得留白翻倍
+            .padding(.bottom, {
+                if #available(iOS 26.0, *) { return CGFloat(88) }
+                return CGFloat(0)
+            }())
     }
 }
 
