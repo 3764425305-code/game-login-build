@@ -3218,13 +3218,10 @@ struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
         NavigationLink {
             destination()
         } label: {
-            HStack(spacing: Tokens.spaceS) {
-                label()
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundColor(Color.secondary.opacity(0.55))
-            }
-            .contentShape(Rectangle())
+            // 不再自己画箭头：系统 NavigationLink 本来就带一个，
+            // 自己再加就变成两个 > >（真机已验）
+            label()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
