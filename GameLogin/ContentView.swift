@@ -4519,7 +4519,7 @@ struct BackupView: View {
                 ShareSheet(items: [file.url])
             }
             .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.json],
+                          allowedContentTypes: [.item],
                           allowsMultipleSelection: false) { result in
                 handleImport(result)
             }
