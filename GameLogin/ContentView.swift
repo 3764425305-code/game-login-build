@@ -4741,7 +4741,7 @@ struct GameSearchDetailView: View {
             AvatarView(account: account, size: 40)
             VStack(alignment: .leading, spacing: Tokens.spaceXS) {
                 HStack(spacing: Tokens.spaceS) {
-                    Text(account.name).font(.headline).lineLimit(1)
+                    Text(account.name).font(.headline).lineLimit(1).layoutPriority(1)
                     if game.isBlocked { BlockedChip() }
                     if game.isBanned { BannedChip() }
                     if game.isNotRegistered { NotRegisteredChip() }
@@ -4822,12 +4822,12 @@ struct WarnChip: View {
 // 信用分不足红色小胶囊：提醒这个号可能登不了/领不了
 struct LowCreditChip: View {
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
-            Text("信用分不足").font(.caption.bold())
+        HStack(spacing: 2) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8))
+            Text("信用分不足").font(.caption2.bold()).lineLimit(1)
         }
         .foregroundColor(.white)
-        .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+        .padding(.horizontal, 6).padding(.vertical, 2)
         .background(Color(red: 0.72, green: 0.08, blue: 0.10))
         .clipShape(Capsule())
         .fixedSize(horizontal: true, vertical: false)
@@ -4889,12 +4889,12 @@ struct CreditScoreChip: View {
 // 限制所有社交红色小胶囊：和信用分不足分开，可同时显示
 struct SocialRestrictedChip: View {
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "person.2.slash").font(.caption2)
-            Text("限制所有社交").font(.caption.bold())
+        HStack(spacing: 2) {
+            Image(systemName: "person.2.slash").font(.system(size: 8))
+            Text("限制社交").font(.caption2.bold()).lineLimit(1)
         }
         .foregroundColor(.white)
-        .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+        .padding(.horizontal, 6).padding(.vertical, 2)
         .background(Color(red: 0.72, green: 0.08, blue: 0.10))
         .clipShape(Capsule())
         .fixedSize(horizontal: true, vertical: false)
