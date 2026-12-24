@@ -4947,7 +4947,7 @@ struct RecentGamesView: View {
                 VStack(spacing: Tokens.spaceM) {
                     Image(systemName: "clock").font(.system(size: 40))
                         .foregroundColor(.secondary)
-                    Text("还没有游戏记录").font(.headline)
+                    Text("还没有最近7天的游戏记录").font(.headline)
                         .foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -5230,7 +5230,7 @@ struct AccountDetailView: View {
             Text(search.isEmpty ? "这个号还没有游戏" : "没找到这个游戏")
                 .font(.headline).foregroundColor(.secondary)
             if search.isEmpty {
-                Text("点下面添加，图标和名字自动带过来")
+                Text("点下面按钮，从 App Store 搜游戏添加\n或手动接入游戏中心的URL接口")
                     .font(.subheadline).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                 Button { showAdd = true } label: {
