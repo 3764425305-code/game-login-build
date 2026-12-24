@@ -361,8 +361,8 @@ struct HomeRowScrollEffect: ViewModifier {
                 let frame = proxy.frame(in: .global)
                 let screenH = UIScreen.main.bounds.height
                 let d = min(abs(frame.midY - screenH / 2) / (screenH / 2), 1)
-                let scale = 1 - d * d * 0.10
-                let opacity = 1 - d * d * 0.75
+                let scale = 1 - d * d * 0.16
+                let opacity = 1 - d * d * 0.85
                 return view.scaleEffect(scale).opacity(opacity)
             }
         } else {
