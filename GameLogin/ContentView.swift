@@ -5396,7 +5396,7 @@ struct AccountDetailView: View {
                             creditSyncing = false
                         }
                     } else {
-                        creditMessage = "还没扫码授权，点 QQ扫码 或 微信扫码；扫不了的点换接口，粘信用分 cURL 或手动填分"
+                        creditMessage = "还没扫码授权，点旁边的扫码按钮授权后就能查"
                     }
                 } label: {
                     HStack(spacing: Tokens.spaceXS) {
