@@ -936,6 +936,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
 final class AppStore: ObservableObject {
     @Published var accounts: [WeChatAccount] = [] { didSet { scheduleSave() } }
     @Published var lastQBDiag: String?
+    @Published var lastPunishDiag: String?
     @Published var qbSeparateIDs: Set<UUID> = []
     // 已存 CK 的微信号 id 集合（CK 本体存钥匙串，不进 accounts.json）
     @Published var ckAccountIDs: Set<UUID> = []
@@ -1709,7 +1710,8 @@ final class AppStore: ObservableObject {
                 } catch { lastQBDiag = "\(error)" }
                 qbSeparateIDs.remove(accountID)
                 // 顺便查处罚：生效封号的游戏自动标已封禁，只加不删手动标记
-                let punished = await QQCreditFetcher.fetchPunishedGames(cookie: mergedCookie)
+                let (punished, punishDiag) = await QQCreditFetcher.fetchPunishedGames(cookie: mergedCookie)
+                lastPunishDiag = punishDiag
                 if !punished.isEmpty,
                    let a = accounts.firstIndex(where: { $0.id == accountID }) {
                     for g in accounts[a].games.indices
@@ -5438,7 +5440,7 @@ struct AccountDetailView: View {
                         Task { @MainActor in
                             do {
                                 let score = try await store.syncCredit(accountID: account.id)
-                                creditMessage = "信用分同步好了：\(score)"
+                                creditMessage = "信用分同步好了：\(score)" + (store.lastPunishDiag.map { "，\($0)" } ?? "")
                             } catch {
                                 creditMessage = (store.hasQQCredit(accountID: account.id)
                                     ? "信用分授权时间过期，请重新扫码授权"
@@ -7517,7 +7519,7 @@ enum CKParser {
             throw CKError.expired("errcode \(errcode) \(root["errmsg"] as? String ?? "")")
         }
         let list = findGameList(root) ?? []
-        return list.compactMap { item in
+        let names = list.compactMap { item in
             guard let name = gameName(item) else { return nil }
             return CKGame(name: name, iconURL: iconURL(item),
                           lastPlayed: lastPlayedDate(item),
@@ -8783,7 +8785,7 @@ enum QQCreditStore {
 
 enum QQCreditFetcher {
     // 处罚查询：返回当前生效封号的游戏名（wx.gamesafe.qq.com，抓包确认的接口）
-    static func fetchPunishedGames(cookie: String) async -> [String] {
+    static func fetchPunishedGames(cookie: String) async -> ([String], String) {
         var comps = URLComponents(string: "https://wx.gamesafe.qq.com/cgi/proxy/penaltysvr/punish_query")!
         comps.queryItems = [
             URLQueryItem(name: "query_type", value: "3"),
@@ -8791,18 +8793,21 @@ enum QQCreditFetcher {
             URLQueryItem(name: "user_id", value: "当前微信号"),
             URLQueryItem(name: "appeal_type", value: "3")
         ]
-        guard let url = comps.url else { return [] }
+        guard let url = comps.url else { return ([], "地址错") }
         var req = URLRequest(url: url)
         req.setValue(cookie, forHTTPHeaderField: "Cookie")
         req.setValue("https://wx.gamesafe.qq.com/static/proxy/query_punish/index.html",
                      forHTTPHeaderField: "Referer")
         req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return ([], "请求失败") }
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let dataObj = json["data"] as? [String: Any],
-              let list = dataObj["punish_list"] as? [[String: Any]] else { return [] }
+              let list = dataObj["punish_list"] as? [[String: Any]] else {
+            return ([], String(raw.prefix(120)))
+        }
         let now = Date().timeIntervalSince1970
-        return list.compactMap { item in
+        let names = list.compactMap { item in
             guard (item["type"] as? String) == "封号",
                   let name = item["game_name"] as? String, !name.isEmpty else { return nil }
             let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
@@ -8810,6 +8815,7 @@ enum QQCreditFetcher {
             if start > 0, duration > 0, start + duration < now { return nil }
             return name
         }
+        return (names, "处罚\(list.count)条 封号\(names.count)个")
     }
 
     static let creditURL =
