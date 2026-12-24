@@ -724,6 +724,8 @@ struct GameItem: Identifiable, Codable, Equatable {
     // 不进最近在玩、不算超15/超30；同步到真时间或手动记录后清除
     var noRecord: Bool?
     var isNoRecord: Bool { noRecord == true }
+    // 手动点记录的时间：只有点过记录才显示记录成功，同步到的今天不算
+    var manualRecordedAt: Date?
     // 天数按实际间隔向下取整，满24小时算1天
     // （12月14日21:49到12月21日00:44是6天多，微信显示6天）
     var daysAgo: Int { daysAgo(now: Date()) }
@@ -1280,6 +1282,7 @@ final class AppStore: ObservableObject {
         accounts[a].games[g].lastLogin = Date()
         accounts[a].games[g].notRegistered = nil
         accounts[a].games[g].noRecord = nil
+        accounts[a].games[g].manualRecordedAt = Date()
     }
     // 不小心点到记录：撤销恢复点之前的日期和标记
     func undoRecord(accountID: UUID, gameID: UUID, date: Date, notRegistered: Bool?,
@@ -1289,6 +1292,7 @@ final class AppStore: ObservableObject {
         accounts[a].games[g].lastLogin = date
         accounts[a].games[g].notRegistered = notRegistered
         accounts[a].games[g].noRecord = noRecord
+        accounts[a].games[g].manualRecordedAt = nil
     }
     func addGame(accountID: UUID, name: String, iconURL: String?, lastLogin: Date,
                  noRecord: Bool = false) {
@@ -5579,7 +5583,7 @@ struct AccountDetailView: View {
             // 今天已记录且不在撤销倒计时内：按钮显示已记录，明天自动恢复
             let recordedToday = undoMap[item.id] == nil && !item.isNoRecord
                 && !item.isNotRegistered
-                && Calendar.current.isDateInToday(item.lastLogin)
+                && item.manualRecordedAt.map { Calendar.current.isDateInToday($0) } == true
             let showingSuccess = successIDs.contains(item.id)
             Button {
                 if recordedToday || showingSuccess { return }
