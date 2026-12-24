@@ -2577,10 +2577,6 @@ struct BottomCapsuleBarView: View {
     // 手指停住后 onChanged 不再来，靠这个延时任务把速度衰减回 0；
     // 每次移动都取消重排，停住约 90ms 后胶囊自己缩回
     @State private var velocityDecayWork: DispatchWorkItem? = nil
-    // 进拖动那一刻的锚点：胶囊从原位按手指移动量走，不跳到手指位置，
-    // 阈值加大后进拖动也不跳一截
-    @State private var dragAnchorX: CGFloat? = nil
-    @State private var dragAnchorCenter: CGFloat? = nil
 
     // 拉伸强度 0~1：速度 900pt/秒 拉满。量化到 1/20 档，
     // 免得影子模糊半径每帧都变、Xs Max 上白白重绘
@@ -2681,7 +2677,7 @@ struct BottomCapsuleBarView: View {
                             if !isDragging {
                                 let moved = hypot(value.translation.width,
                                                   value.translation.height)
-                                if moved < 20 {
+                                if moved < 8 {
                                     // 轻点阶段：只有点未选中页签时，
                                     // 被点那个图标轻轻压一下；点已选中什么都不动
                                     let idx = nearestIndex(x: x, segment: segment)
@@ -2690,9 +2686,6 @@ struct BottomCapsuleBarView: View {
                                 }
                                 isDragging = true
                                 pressedIndex = nil
-                                dragAnchorX = x
-                                dragAnchorCenter = center(of: selectedIndex,
-                                                          segment: segment)
                             }
                             // 透镜速度：两次移动的距离/时间，平滑一半防抖；
                             // 每次移动重排衰减任务，手指停住约 90ms 后速度回 0、
@@ -2721,11 +2714,8 @@ struct BottomCapsuleBarView: View {
                             // 拖动中只动胶囊和高亮，不切页、不动整条导航和加号。
                             // 胶囊中心 = 进拖动时原位 + 手指之后的移动量，
                             // 不跳到手指位置；高亮按胶囊中心落哪格
-                            let pillX = clamp((dragAnchorCenter
-                                               ?? center(of: selectedIndex,
-                                                         segment: segment))
-                                              + (x - (dragAnchorX ?? x)),
-                                              segment / 2, width - segment / 2)
+                            // 胶囊中心直接贴手指，不按锚点偏移，免得落后一格不跟手
+                            let pillX = x
                             dragCenterX = pillX
                             let idx = nearestIndex(x: pillX, segment: segment)
                             if idx != dragIndex {
@@ -2772,8 +2762,6 @@ struct BottomCapsuleBarView: View {
                                 Haptics.tap()
                                 onSelect(tabs[idx].0)
                             }
-                            dragAnchorX = nil
-                            dragAnchorCenter = nil
                             withAnimation(.spring(response: 0.38, dampingFraction: 0.74)) {
                                 dragCenterX = nil
                                 dragIndex = nil
@@ -2851,8 +2839,6 @@ struct BottomCapsuleBarView: View {
             dragVelocityX = 0
             lastDragX = nil
             lastDragTime = nil
-            dragAnchorX = nil
-            dragAnchorCenter = nil
         }
     }
 
