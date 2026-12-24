@@ -4073,6 +4073,8 @@ struct ContentView: View {
                 .frame(width: Tokens.avatarSize, height: Tokens.avatarSize)
                 .fixedSize()
                 .layoutPriority(2)
+                // iOS 16 单元格会裁头像左边，内边距让开
+                .padding(.leading, 6)
             VStack(alignment: .leading, spacing: Tokens.spaceXS) {
                 if let platform = account.creditPlatform {
                     Text(platform)
