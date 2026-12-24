@@ -397,8 +397,10 @@ struct HomeRowScrollEffect: ViewModifier {
                 // 能完整看见的行不淡不缩（用户定）：只有滑到上下边、
                 // 快出屏幕那截才开始变小变淡
                 let t = max(0, (d - 0.80) / 0.20)
-                // 只淡不缩：缩放会挡点击，淡入淡出不挡
-                return view.opacity(1 - t * 0.50)
+                // 演示那种：边上变小 + 变淡（2026-12-25 用户确认改回）
+                let scale = 1 - t * 0.12
+                let opacity = 1 - t * 0.50
+                return view.scaleEffect(scale).opacity(opacity)
             }
         } else {
             // iOS 16 老机型不做入场动画，滑动跟手优先
