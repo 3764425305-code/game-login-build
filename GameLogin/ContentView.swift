@@ -5230,7 +5230,7 @@ struct AccountDetailView: View {
             Text(search.isEmpty ? "这个号还没有游戏" : "没找到这个游戏")
                 .font(.headline).foregroundColor(.secondary)
             if search.isEmpty {
-                Text("点下面按钮，从 App Store 搜游戏添加\n图标和名字自动带过来")
+                Text("点下面按钮添加游戏")
                     .font(.subheadline).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                 Button { showAdd = true } label: {
