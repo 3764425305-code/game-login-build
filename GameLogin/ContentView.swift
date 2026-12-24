@@ -394,12 +394,12 @@ struct HomeRowScrollEffect: ViewModifier {
                 let frame = proxy.frame(in: .global)
                 let screenH = UIScreen.main.bounds.height
                 let d = min(abs(frame.midY - screenH / 2) / (screenH / 2), 1)
-                // 中间的行清楚，往上下边开始变小变淡（2026-12-25 用户看预览点头）：
-                // 阈值 0.80 时开始位置被搜索栏/底部导航挡住，等于没动画，改 0.55
-                let t = min(max(0, (d - 0.55) / 0.45), 1)
-                // 演示那种：边上变小 + 变淡
-                let scale = 1 - t * 0.12
-                let opacity = 1 - t * 0.50
+                // 中间的行清楚，往上下边开始变小（2026-12-25 用户看预览点头）；
+                // 变淡晚一点：底部导航红线上面不淡，过了红线才淡（用户画线定）
+                let scaleT = min(max(0, (d - 0.55) / 0.45), 1)
+                let fadeT = min(max(0, (d - 0.82) / 0.18), 1)
+                let scale = 1 - scaleT * 0.12
+                let opacity = 1 - fadeT * 0.50
                 return view.scaleEffect(scale).opacity(opacity)
             }
         } else {
