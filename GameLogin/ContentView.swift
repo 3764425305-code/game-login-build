@@ -382,7 +382,7 @@ extension View {
     }
 }
 
-// 首页滑动动画（用户看预览点头，2026-12-24）：行滑到屏幕中间变大变实，
+// 列表滑动动画（首页/最近/详情/搜索共用，用户看预览点头，2026-12-25）：行滑到屏幕中间变大变实，
 // 滑到上下边变小变淡，每次滑都有效果。跟滚动位置走，不是一次性入场。
 // iOS 17+ 用 visualEffect 只动 transform 不重算行内容；
 // Xs Max iOS 16 没有这个开关，退回原来的入场动画
@@ -394,10 +394,10 @@ struct HomeRowScrollEffect: ViewModifier {
                 let frame = proxy.frame(in: .global)
                 let screenH = UIScreen.main.bounds.height
                 let d = min(abs(frame.midY - screenH / 2) / (screenH / 2), 1)
-                // 能完整看见的行不淡不缩（用户定）：只有滑到上下边、
-                // 快出屏幕那截才开始变小变淡
-                let t = max(0, (d - 0.80) / 0.20)
-                // 演示那种：边上变小 + 变淡（2026-12-25 用户确认改回）
+                // 中间的行清楚，往上下边开始变小变淡（2026-12-25 用户看预览点头）：
+                // 阈值 0.80 时开始位置被搜索栏/底部导航挡住，等于没动画，改 0.55
+                let t = min(max(0, (d - 0.55) / 0.45), 1)
+                // 演示那种：边上变小 + 变淡
                 let scale = 1 - t * 0.12
                 let opacity = 1 - t * 0.50
                 return view.scaleEffect(scale).opacity(opacity)
@@ -4014,6 +4014,7 @@ struct ContentView: View {
                             gameGroupRow(group)
                         }
                         .listRowScrollIn(index: index)
+                        .modifier(HomeRowScrollEffect(index: index))
                         .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     }
                     ListBottomSpacer()
@@ -4674,6 +4675,7 @@ struct GameSearchDetailView: View {
                                 resultRow(account: result.account, game: result.game)
                             }
                             .listRowScrollIn(index: index)
+                            .modifier(HomeRowScrollEffect(index: index))
                             .listRowBackground(Tokens.warnBackground(level: result.game.level,
                                                                      dark: colorScheme == .dark))
                         }
@@ -4988,6 +4990,7 @@ struct RecentGamesView: View {
                         }
                         .buttonStyle(PressSpringButtonStyle(scale: 0.985))
                         .listRowScrollIn(index: index)
+                        .modifier(HomeRowScrollEffect(index: index))
                         .listRowBackground(
                             Tokens.cardBackground(dark: colorScheme == .dark))
                     }
@@ -5142,6 +5145,7 @@ struct AccountDetailView: View {
                             ForEach(Array(sorted.enumerated()), id: \.element.id) { index, item in
                                 detailGameRow(index: index, item: item, total: sorted.count)
                                     .listRowScrollIn(index: index)
+                                    .modifier(HomeRowScrollEffect(index: index))
                             }
                             ListBottomSpacer()
                         }
