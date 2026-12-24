@@ -712,6 +712,10 @@ struct GameItem: Identifiable, Codable, Equatable {
     var isNotRegistered: Bool { notRegistered == true }
     // 接口返回的战力/分数描述（如地下城「抗魔20.0万」），同步时更新；可选兼容旧数据
     var scoreDesc: String?
+    // 刚添加、还没记录过登录时间：添加不算记录，显示未登录，
+    // 不进最近在玩、不算超15/超30；同步到真时间或手动记录后清除
+    var noRecord: Bool?
+    var isNoRecord: Bool { noRecord == true }
     // 天数按实际间隔向下取整，满24小时算1天
     // （12月14日21:49到12月21日00:44是6天多，微信显示6天）
     var daysAgo: Int { daysAgo(now: Date()) }
@@ -723,7 +727,7 @@ struct GameItem: Identifiable, Codable, Equatable {
     }
     var level: Int { level(now: Date()) }
     func level(now: Date) -> Int {
-        if isNotRegistered { return 0 }
+        if isNotRegistered || isNoRecord { return 0 }
         let days = daysAgo(now: now)
         return days >= 30 ? 2 : (days > 15 ? 1 : 0)
     }
@@ -734,10 +738,12 @@ struct GameItem: Identifiable, Codable, Equatable {
     }
     var isReturnQualified: Bool { isReturnQualified(now: Date()) }
     func isReturnQualified(now: Date) -> Bool {
-        !isNotRegistered && daysAgo(now: now) >= returnThreshold
+        !isNotRegistered && !isNoRecord && daysAgo(now: now) >= returnThreshold
     }
-    var dayText: String { GameItem.elapsedText(since: lastLogin) }
-    func dayText(now: Date) -> String { GameItem.elapsedText(since: lastLogin, now: now) }
+    var dayText: String { isNoRecord ? "未登录" : GameItem.elapsedText(since: lastLogin) }
+    func dayText(now: Date) -> String {
+        isNoRecord ? "未登录" : GameItem.elapsedText(since: lastLogin, now: now)
+    }
 
     // 显示分档：分钟 / 小时 / 天（超过30天也按天数，如90天前），具体日期在小字里保留；
     // 超过365天按日历算年月，如一年1个月前、两年3个月前，整年只显示一年前/两年前
@@ -812,7 +818,8 @@ struct WeChatAccount: Identifiable, Codable, Equatable {
         // 签名只做整数加法，比逐个游戏算天数便宜得多
         var signature = games.count
         for game in games {
-            signature &+= Int(game.lastLogin.timeIntervalSince1970) &+ (game.isNotRegistered ? 7 : 0)
+            signature &+= Int(game.lastLogin.timeIntervalSince1970)
+                &+ (game.isNotRegistered ? 7 : 0) &+ (game.isNoRecord ? 13 : 0)
         }
         let day = Calendar.current.startOfDay(for: now)
         if let hit = WarnCountCache.shared[id],
@@ -820,7 +827,7 @@ struct WeChatAccount: Identifiable, Codable, Equatable {
             return (hit.orange, hit.red)
         }
         var orange = 0, red = 0
-        for game in games where !game.isNotRegistered {
+        for game in games where !game.isNotRegistered && !game.isNoRecord {
             let days = game.daysAgo(now: now)
             if days >= 30 { red += 1 }
             else if days > 15 { orange += 1 }
@@ -1264,17 +1271,30 @@ final class AppStore: ObservableObject {
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].lastLogin = Date()
         accounts[a].games[g].notRegistered = nil
+        accounts[a].games[g].noRecord = nil
     }
-    // 不小心点到记录：撤销恢复点之前的日期和没注册标记
-    func undoRecord(accountID: UUID, gameID: UUID, date: Date, notRegistered: Bool?) {
+    // 不小心点到记录：撤销恢复点之前的日期和标记
+    func undoRecord(accountID: UUID, gameID: UUID, date: Date, notRegistered: Bool?,
+                    noRecord: Bool? = nil) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }),
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].lastLogin = date
         accounts[a].games[g].notRegistered = notRegistered
+        accounts[a].games[g].noRecord = noRecord
     }
-    func addGame(accountID: UUID, name: String, iconURL: String?, lastLogin: Date) {
+    // 把已添加的游戏改回未登录（添加时误记成今天的，用这个清掉）
+    func setNoRecord(accountID: UUID, gameID: UUID) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID }),
+              let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
+        accounts[a].games[g].noRecord = true
+        accounts[a].games[g].notRegistered = nil
+    }
+    func addGame(accountID: UUID, name: String, iconURL: String?, lastLogin: Date,
+                 noRecord: Bool = false) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
-        accounts[a].games.append(GameItem(name: name, iconURL: iconURL, lastLogin: min(lastLogin, Date())))
+        accounts[a].games.append(GameItem(name: name, iconURL: iconURL,
+                                          lastLogin: min(lastLogin, Date()),
+                                          noRecord: noRecord ? true : nil))
     }
     // 自定义修改某个游戏的最后登录时间，保存后天数/橙红立刻重算
     func setLastLogin(accountID: UUID, gameID: UUID, date: Date) {
@@ -1282,6 +1302,7 @@ final class AppStore: ObservableObject {
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].lastLogin = min(date, Date())
         accounts[a].games[g].notRegistered = nil
+        accounts[a].games[g].noRecord = nil
     }
     // 已封禁标记开关，存本机 accounts.json
     func setBanned(accountID: UUID, gameID: UUID, _ value: Bool) {
@@ -1312,7 +1333,7 @@ final class AppStore: ObservableObject {
                 var entry = byName[game.name] ?? (nil, 0, 0)
                 if entry.iconURL == nil { entry.iconURL = game.iconURL }
                 entry.count += 1
-                if !game.isNotRegistered {
+                if !game.isNotRegistered && !game.isNoRecord {
                     entry.maxDays = max(entry.maxDays, game.daysAgo)
                 }
                 byName[game.name] = entry
@@ -1333,6 +1354,7 @@ final class AppStore: ObservableObject {
                 if let g = accounts[a].games.firstIndex(where: { $0.name == game.name }) {
                     accounts[a].games[g].lastLogin = now
                     accounts[a].games[g].notRegistered = nil
+                    accounts[a].games[g].noRecord = nil
                     if accounts[a].games[g].iconURL == nil {
                         accounts[a].games[g].iconURL = game.iconURL
                     }
@@ -1347,7 +1369,7 @@ final class AppStore: ObservableObject {
     // 一键添加游戏：把一个游戏加到所选所有微信号；
     // 某个号已经有这个游戏的不重复加，返回加了几个、跳过几个
     func addGameToAccounts(accountIDs: Set<UUID>, name: String, iconURL: String?,
-                           lastLogin: Date) -> (added: Int, skipped: Int) {
+                           lastLogin: Date, noRecord: Bool = false) -> (added: Int, skipped: Int) {
         var added = 0
         var skipped = 0
         for a in accounts.indices where accountIDs.contains(accounts[a].id) {
@@ -1355,7 +1377,8 @@ final class AppStore: ObservableObject {
                 skipped += 1
             } else {
                 accounts[a].games.append(GameItem(name: name, iconURL: iconURL,
-                                                  lastLogin: min(lastLogin, Date())))
+                                                  lastLogin: min(lastLogin, Date()),
+                                                  noRecord: noRecord ? true : nil))
                 added += 1
             }
         }
@@ -1868,8 +1891,10 @@ final class AppStore: ObservableObject {
             if let g = existingIndex {
                 if let playedAt = game.lastPlayed {
                     let newDate = min(playedAt, Date())
-                    if abs(newDate.timeIntervalSince(account.games[g].lastLogin)) > 60 {
+                    if account.games[g].isNoRecord
+                        || abs(newDate.timeIntervalSince(account.games[g].lastLogin)) > 60 {
                         account.games[g].lastLogin = newDate
+                        account.games[g].noRecord = nil
                         updated += 1
                     }
                 }
@@ -4552,7 +4577,7 @@ struct GameSearchGroup: Identifiable {
         var maxDays = 0
         for result in results {
             accounts.insert(result.account.id)
-            guard !result.game.isNotRegistered else { continue }
+            guard !result.game.isNotRegistered && !result.game.isNoRecord else { continue }
             let days = result.game.daysAgo(now: now)
             if days >= result.game.returnThreshold { qualified.insert(result.account.id) }
             if days > maxDays { maxDays = days }
@@ -4582,9 +4607,9 @@ struct GameSearchDetailView: View {
         }
         results = found.sorted {
             // 没注册的排最后，也不算已满足回归
-            if $0.game.isNotRegistered != $1.game.isNotRegistered {
-                return !$0.game.isNotRegistered
-            }
+            let aBottom = $0.game.isNotRegistered || $0.game.isNoRecord
+            let bBottom = $1.game.isNotRegistered || $1.game.isNoRecord
+            if aBottom != bBottom { return !aBottom }
             let aQualified = $0.game.isReturnQualified
             let bQualified = $1.game.isReturnQualified
             if aQualified != bQualified { return aQualified }
@@ -4655,7 +4680,7 @@ struct GameSearchDetailView: View {
             Spacer()
             Text(game.isNotRegistered ? "没注册" : game.dayText)
                 .font(.subheadline.bold())
-                .foregroundColor(game.isNotRegistered
+                .foregroundColor(game.isNotRegistered || game.isNoRecord
                                  ? .secondary
                                  : Tokens.warnColor(level: game.level, dark: colorScheme == .dark))
                 .lineLimit(1)
@@ -4667,7 +4692,14 @@ struct GameSearchDetailView: View {
     // 回归状态标签：一查就知道哪个号满足回归了（天天酷跑15天、其他30天门槛）
     @ViewBuilder
     func returnStatusChip(game: GameItem) -> some View {
-        if game.isNotRegistered {
+        if game.isNoRecord {
+            Text("未登录")
+                .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .foregroundColor(.secondary)
+                .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+                .background(Color.secondary.opacity(0.12))
+                .clipShape(Capsule())
+        } else if game.isNotRegistered {
             Text("没注册")
                 .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(.secondary)
@@ -4943,16 +4975,20 @@ struct RecentGamesView: View {
         let cutoff = now.addingTimeInterval(-8 * 24 * 3600)
         var kept = Set(UserDefaults.standard.stringArray(forKey: "recentKeptIDs") ?? [])
         for account in store.accounts {
-            for game in account.games
-            where !game.isNotRegistered && game.lastLogin >= cutoff {
-                kept.insert("\(account.id.uuidString)-\(game.id.uuidString)")
+            for game in account.games {
+                let key = "\(account.id.uuidString)-\(game.id.uuidString)"
+                if game.isNoRecord || game.isNotRegistered {
+                    kept.remove(key)
+                } else if game.lastLogin >= cutoff {
+                    kept.insert(key)
+                }
             }
         }
         UserDefaults.standard.set(Array(kept), forKey: "recentKeptIDs")
         var rows: [(lastLogin: Date, entry: Entry)] = []
         for account in store.accounts {
             for game in account.games
-            where !game.isNotRegistered
+            where !game.isNotRegistered && !game.isNoRecord
                 && kept.contains("\(account.id.uuidString)-\(game.id.uuidString)") {
                 rows.append((game.lastLogin, Entry(
                     id: "\(account.id.uuidString)-\(game.id.uuidString)",
@@ -4985,7 +5021,7 @@ struct AccountDetailView: View {
     @State private var toDelete: GameItem?
     // 可同时点多个记录，每行各自3秒撤销倒计时
     @State private var undoMap: [UUID: (date: Date, notRegistered: Bool?,
-                                        seconds: Int)] = [:]
+                                        noRecord: Bool?, seconds: Int)] = [:]
     @State private var editingGame: GameItem?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
@@ -5005,9 +5041,9 @@ struct AccountDetailView: View {
         sorted = (account?.games ?? [])
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
             .sorted {
-                if $0.isNotRegistered != $1.isNotRegistered {
-                    return !$0.isNotRegistered
-                }
+                let aBottom = $0.isNotRegistered || $0.isNoRecord
+                let bBottom = $1.isNotRegistered || $1.isNoRecord
+                if aBottom != bBottom { return !aBottom }
                 return $0.lastLogin > $1.lastLogin
             }
     }
@@ -5403,6 +5439,12 @@ struct AccountDetailView: View {
                     Label(item.isBanned ? "取消封禁标记" : "标记已封禁",
                           systemImage: item.isBanned ? "checkmark.shield" : "nosign")
                 }
+                if !item.isNoRecord {
+                    Button {
+                        Haptics.tap()
+                        store.setNoRecord(accountID: accountID, gameID: item.id)
+                    } label: { Label("设为未登录", systemImage: "clock.badge.xmark") }
+                }
                 Button(role: .destructive) { toDelete = item } label: {
                     Label("删除", systemImage: "trash")
                 }
@@ -5431,7 +5473,8 @@ struct AccountDetailView: View {
         // 一行只算一次天数/等级/文字，不反复新建 Date 重算
         let now = Date()
         let days = item.daysAgo(now: now)
-        let level = item.isNotRegistered ? 0 : (days >= 30 ? 2 : (days > 15 ? 1 : 0))
+        let level = (item.isNotRegistered || item.isNoRecord) ? 0
+            : (days >= 30 ? 2 : (days > 15 ? 1 : 0))
         let dayText = item.isNotRegistered ? "没注册" : item.dayText(now: now)
         return HStack(alignment: .center, spacing: Tokens.spaceM) {
             GameIconView(name: item.name, iconURL: item.iconURL, size: 56)
@@ -5460,11 +5503,11 @@ struct AccountDetailView: View {
                     HStack(spacing: Tokens.spaceS) {
                         Text(dayText)
                             .font(.body.bold())
-                            .foregroundColor(item.isNotRegistered
+                            .foregroundColor(item.isNotRegistered || item.isNoRecord
                                              ? .secondary
                                              : Tokens.warnColor(level: level, dark: colorScheme == .dark))
                             .lineLimit(1)
-                        if !item.isNotRegistered {
+                        if !item.isNotRegistered && !item.isNoRecord {
                             Text(dateText(item.lastLogin))
                                 .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                                 .lineLimit(1)
@@ -5486,12 +5529,14 @@ struct AccountDetailView: View {
                     // 不小心点到：3 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
                                      date: undo.date,
-                                     notRegistered: undo.notRegistered)
+                                     notRegistered: undo.notRegistered,
+                                     noRecord: undo.noRecord)
                     undoMap[item.id] = nil
                     return
                 }
                 Haptics.success()
-                undoMap[item.id] = (item.lastLogin, item.notRegistered, 3)
+                undoMap[item.id] = (item.lastLogin, item.notRegistered,
+                                    item.noRecord, 3)
                 store.record(accountID: accountID, gameID: item.id)
                 Task {
                     for _ in 0..<3 {
@@ -6360,13 +6405,17 @@ struct AddGameView: View {
     @State private var searching = false
     @State private var errorText: String?
     @State private var searched = false
-    @State private var daysText = "0"
+    @State private var daysText = ""
     @State private var useCustomDate = false
     @State private var customDate = Date()
     @State private var manualName = ""
     @State private var searchTask: Task<Void, Never>?
 
     var daysAgo: Int { max(0, Int(daysText) ?? 0) }
+    // 添加不算记录：没填天数、没选日期就是未登录，不记成今天
+    var noRecord: Bool {
+        !useCustomDate && daysText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
     // 选了自定义日期就按日期存，没选就按多少天前算
     var lastLoginDate: Date {
         if useCustomDate { return min(customDate, Date()) }
@@ -6388,11 +6437,11 @@ struct AddGameView: View {
                         HStack {
                             Text("多少天前登录")
                             Spacer()
-                            TextField("0", text: $daysText)
+                            TextField("空着", text: $daysText)
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: 70)
-                            Text("天（0 = 今天）").foregroundColor(.secondary)
+                            Text("天（空着=未登录，0=今天）").foregroundColor(.secondary)
                         }
                     }
                 } header: {
@@ -6425,7 +6474,7 @@ struct AddGameView: View {
                             Button {
                                 Haptics.tap()
                                 store.addGame(accountID: accountID, name: app.trackName,
-                                              iconURL: app.artworkUrl100, lastLogin: lastLoginDate)
+                                              iconURL: app.artworkUrl100, lastLogin: lastLoginDate, noRecord: noRecord)
                                 dismiss()
                             } label: {
                                 HStack(spacing: Tokens.spaceM) {
@@ -6457,7 +6506,7 @@ struct AddGameView: View {
                         Haptics.tap()
                         let n = manualName.trimmingCharacters(in: .whitespaces)
                         guard !n.isEmpty else { return }
-                        store.addGame(accountID: accountID, name: n, iconURL: nil, lastLogin: lastLoginDate)
+                        store.addGame(accountID: accountID, name: n, iconURL: nil, lastLogin: lastLoginDate, noRecord: noRecord)
                         dismiss()
                     }
                     .disabled(manualName.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -6821,7 +6870,7 @@ struct OneTapAddGameView: View {
     @State private var picked: PickedGame?
     @State private var manualName = ""
     @State private var selectedAccounts: Set<UUID> = []
-    @State private var daysText = "0"
+    @State private var daysText = ""
     @State private var useCustomDate = false
     @State private var customDate = Date()
     @State private var resultText: String?
@@ -6837,6 +6886,10 @@ struct OneTapAddGameView: View {
             ? picked?.iconURL : nil
     }
     var daysAgo: Int { max(0, Int(daysText) ?? 0) }
+    // 添加不算记录：没填天数、没选日期就是未登录，不记成今天
+    var noRecord: Bool {
+        !useCustomDate && daysText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
     var lastLoginDate: Date {
         if useCustomDate { return min(customDate, Date()) }
         return Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date()) ?? Date()
@@ -6986,11 +7039,11 @@ struct OneTapAddGameView: View {
                             HStack {
                                 Text("多少天前登录")
                                 Spacer()
-                                TextField("0", text: $daysText)
+                                TextField("空着", text: $daysText)
                                     .keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing)
                                     .frame(width: 70)
-                                Text("天（0 = 今天）").foregroundColor(.secondary)
+                                Text("天（空着=未登录，0=今天）").foregroundColor(.secondary)
                             }
                         }
                     } header: {
@@ -7009,7 +7062,7 @@ struct OneTapAddGameView: View {
                         Haptics.success()
                         let result = store.addGameToAccounts(
                             accountIDs: selectedAccounts, name: gameName,
-                            iconURL: gameIconURL, lastLogin: lastLoginDate)
+                            iconURL: gameIconURL, lastLogin: lastLoginDate, noRecord: noRecord)
                         resultText = result.skipped > 0
                             ? "「\(gameName)」已加到 \(result.added) 个微信号，\(result.skipped) 个号已有这个游戏，已跳过。"
                             : "「\(gameName)」已加到 \(result.added) 个微信号。"
