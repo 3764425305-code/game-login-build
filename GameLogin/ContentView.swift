@@ -5582,19 +5582,7 @@ struct AccountDetailView: View {
                 && Calendar.current.isDateInToday(item.lastLogin)
             let showingSuccess = successIDs.contains(item.id)
             Button {
-                if recordedToday || showingSuccess {
-                    // 已记录再点也有反馈：震一下+对勾动画重演
-                    Haptics.success()
-                    successIDs.remove(item.id)
-                    withAnimation(.easeOut(duration: 0.35)) {
-                        _ = successIDs.insert(item.id)
-                    }
-                    Task {
-                        try? await Task.sleep(nanoseconds: 1_400_000_000)
-                        _ = successIDs.remove(item.id)
-                    }
-                    return
-                }
+                if recordedToday || showingSuccess { return }
                 if let undo = undoMap[item.id] {
                     // 不小心点到：5 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
@@ -5655,8 +5643,10 @@ struct AccountDetailView: View {
                 .lineLimit(1)
             }
             .buttonStyle(PressSpringButtonStyle(scale: 0.93))
+            // 记录成功后不可点，明天自动恢复记录
+            .disabled(recordedToday)
             .layoutPriority(2)
-            .accessibilityLabel("记录 \(item.name) 今天登录")
+            .accessibilityLabel(recordedToday ? "\(item.name) 今天已记录" : "记录 \(item.name) 今天登录")
         }
         .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72, alignment: .center)
         .clipped()
