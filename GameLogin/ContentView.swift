@@ -793,6 +793,14 @@ struct WeChatAccount: Identifiable, Codable, Equatable {
     var creditUpdatedAt: Date?
     // 凭证是 QQ 还是微信扫的：可选，旧数据没有时为 nil
     var creditPlatform: String?
+    // 删除弹窗等文案按平台叫：QQ 号不能写成微信号，没标平台就叫账号
+    var accountKindLabel: String {
+        switch creditPlatform {
+        case "QQ": return "QQ号"
+        case "微信": return "微信号"
+        default: return "账号"
+        }
+    }
     var qbBalance: Int?
     // 一次遍历同时数橙/红，行渲染时不扫多遍；分档不重叠：
     // 超15天=16-29天，超30天=30天及以上（包含60天以上，不单独显示超60天）
@@ -3725,7 +3733,7 @@ struct ContentView: View {
 } message: {
     Text(syncMessage ?? "")
 }
-.alert("删除这个微信号？", item: $toDelete) { account in
+.alert(Text("删除这个\(toDelete?.accountKindLabel ?? "账号")？"), item: $toDelete) { account in
     Button("取消", role: .cancel) {}
     Button("确认删除", role: .destructive) {
         // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影
@@ -5015,10 +5023,10 @@ struct AccountDetailView: View {
                     Button("取消", role: .cancel) {}
                     Button("确认删除", role: .destructive) { store.deleteGame(accountID: accountID, gameID: item.id) }
                 } message: { item in
-                    Text("「\(item.name)」在这个微信号下的记录会删掉，删了找不回来。")
+                    Text("「\(item.name)」在这个\(account.accountKindLabel)下的记录会删掉，删了找不回来。")
                 }
             } else {
-                Text("这个微信号已经删掉了").foregroundColor(.secondary)
+                Text("这个账号已经删掉了").foregroundColor(.secondary)
             }
         }
     }
