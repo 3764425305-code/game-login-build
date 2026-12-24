@@ -444,6 +444,9 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         config.userContentController.addUserScript(
             platform == .qq ? Self.qqViewportScript() : Self.qrOnlyScript())
         config.userContentController.add(WeakScriptMessageHandler(self), name: "qrReady")
+        config.userContentController.addUserScript(WKUserScript(
+            source: "window.WeixinJSBridge=window.WeixinJSBridge||{invoke:function(n,p,cb){if(cb)cb({err_msg:n+':ok'})},on:function(){},call:function(){}};document.addEventListener('DOMContentLoaded',function(){var e=document.createEvent('Event');e.initEvent('WeixinJSBridgeReady',true,true);document.dispatchEvent(e)});",
+            injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
