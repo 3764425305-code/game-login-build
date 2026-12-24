@@ -14,13 +14,14 @@ import WebKit
 // MARK: - 主题颜色（「我的」页面选，整个 App 按钮/胶囊/开关跟着变，存本机）
 // 橙红提醒、绿已满足回归、红封禁/信用分不足/限制所有社交不跟主题变，永远是原色。
 enum AppTheme: String, CaseIterable, Identifiable {
-    case black, strawberry, sky, creamOrange, mint, grape, lemon, peach, deepSea, blackGold
+    case system, black, strawberry, sky, creamOrange, mint, grape, lemon, peach, deepSea, blackGold
     case sakura, kleinBlue, matcha, taro, caramel, mistBlue, wineRed, silverGray
     // 渐变主题（电影级：上浅下深、多色过渡）
     case californiaHaze, parisDawn, seoulAfterglow, hongKong1962, arrakisGold, auroraNight
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .system: return "系统"
         case .black: return "黑色"
         case .strawberry: return "草莓粉"
         case .sky: return "天空蓝"
@@ -47,13 +48,21 @@ enum AppTheme: String, CaseIterable, Identifiable {
         case .auroraNight: return "极光夜"
         }
     }
-    // 新装没选过主题时默认黑色；已选过颜色的按本机记录，不覆盖
-    static var current: AppTheme =
-        AppTheme(rawValue: UserDefaults.standard.string(forKey: "wechatGame.theme.v1") ?? "")
-        ?? .black
+    // 系统主题上线时切过去一次；之后用户自己选什么都按本机记录，不再覆盖
+    static var current: AppTheme = {
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: "wechatGame.theme.systemDefault.v1") {
+            defaults.set(true, forKey: "wechatGame.theme.systemDefault.v1")
+            defaults.set(AppTheme.system.rawValue, forKey: "wechatGame.theme.v1")
+            return .system
+        }
+        return AppTheme(rawValue: defaults.string(forKey: "wechatGame.theme.v1") ?? "")
+            ?? .system
+    }()
     // 主按钮底色
     var primary: Color {
         switch self {
+        case .system: return Color(red: 0.067, green: 0.067, blue: 0.067) // #111111
         case .black: return Color(red: 0.133, green: 0.133, blue: 0.133) // #222222
         case .strawberry: return Color(red: 1.0, green: 0.420, blue: 0.616) // #FF6B9D
         case .sky: return Color(red: 0.247, green: 0.655, blue: 0.910) // #3FA7E8
@@ -101,7 +110,11 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
     // 主题选择圆圈填充：渐变主题渐变色，纯色主题纯色
     var swatch: LinearGradient {
-        LinearGradient(colors: gradientColors ?? [primary, primary],
+        if self == .system {
+            return LinearGradient(colors: [Color.black, Color(red: 0.92, green: 0.92, blue: 0.94)],
+                                  startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+        return LinearGradient(colors: gradientColors ?? [primary, primary],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
     // 主按钮上的字：柠檬黄/黑金/樱花粉/香芋紫底太亮，用深色字才看得清，其余白字
@@ -117,6 +130,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     // 次按钮浅底（浅色模式）
     var secondaryBackground: Color {
         switch self {
+        case .system: return Color(red: 0.914, green: 0.914, blue: 0.933) // #E9E9EE
         case .black: return Color.white // 次按钮白底
         case .strawberry: return Color(red: 1.0, green: 0.933, blue: 0.957) // #FFEEF4
         case .sky: return Color(red: 0.890, green: 0.949, blue: 0.992)
@@ -146,6 +160,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     // 次按钮深底（深色模式）
     var secondaryBackgroundDark: Color {
         switch self {
+        case .system: return Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
         case .black: return Color(red: 0.173, green: 0.173, blue: 0.180) // #2C2C2E
         case .strawberry: return Color(red: 0.231, green: 0.114, blue: 0.161) // #3B1D29
         case .sky: return Color(red: 0.090, green: 0.212, blue: 0.302)
@@ -176,6 +191,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
     func onSecondary(dark: Bool) -> Color {
         if dark {
             switch self {
+            case .system: return Color.white
             case .black: return Color.white
             case .strawberry: return Color(red: 1.0, green: 0.620, blue: 0.741) // #FF9EBD
             case .sky: return Color(red: 0.549, green: 0.796, blue: 0.961)
@@ -203,6 +219,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
             }
         }
         switch self {
+        case .system: return Color(red: 0.067, green: 0.067, blue: 0.067) // #111111
         case .black: return Color(red: 0.133, green: 0.133, blue: 0.133) // #222222
         case .strawberry: return Color(red: 0.839, green: 0.200, blue: 0.424) // #D6336C
         case .sky: return Color(red: 0.082, green: 0.396, blue: 0.651)
@@ -244,14 +261,33 @@ enum Tokens {
     static let avatarSize: CGFloat = 52
     // 苹果简约：浅灰底 + 白卡（深色：黑底 + 深灰卡），主按钮色跟主题走
     static func pageBackground(dark: Bool) -> Color {
-        dark ? Color.black : Color(red: 0.961, green: 0.961, blue: 0.969) // #F5F5F7
+        if AppTheme.current == .system {
+            return dark ? Color.black
+                        : Color(red: 0.949, green: 0.949, blue: 0.969) // #F2F2F7
+        }
+        return dark ? Color.black : Color(red: 0.961, green: 0.961, blue: 0.969) // #F5F5F7
     }
     static func cardBackground(dark: Bool) -> Color {
         dark ? Color(red: 0.11, green: 0.11, blue: 0.12) : Color.white
     }
-    // 主按钮/次按钮/胶囊/开关颜色跟「我的」里选的主题走
-    static func primary(dark: Bool) -> Color { AppTheme.current.primary }
-    static func onPrimary(dark: Bool) -> Color { AppTheme.current.onPrimary }
+    // 系统主题搜索框是灰胶囊；其他主题保持白卡底
+    static func searchBackground(dark: Bool) -> Color {
+        if AppTheme.current == .system {
+            return dark ? Color(red: 0.173, green: 0.173, blue: 0.180)
+                        : Color(red: 0.914, green: 0.914, blue: 0.933) // #E9E9EE
+        }
+        return cardBackground(dark: dark)
+    }
+    // 主按钮/次按钮/胶囊/开关颜色跟「我的」里选的主题走；
+    // 系统主题浅色黑、深色白，字体颜色跟系统走
+    static func primary(dark: Bool) -> Color {
+        if AppTheme.current == .system { return dark ? Color.white : Color.black }
+        return AppTheme.current.primary
+    }
+    static func onPrimary(dark: Bool) -> Color {
+        if AppTheme.current == .system { return dark ? Color.black : Color.white }
+        return AppTheme.current.onPrimary
+    }
     static func secondaryButtonBackground(dark: Bool) -> Color {
         dark ? AppTheme.current.secondaryBackgroundDark
              : AppTheme.current.secondaryBackground
@@ -2603,11 +2639,11 @@ struct BottomCapsuleBarView: View {
                 Group {
                     if syncingAll {
                         ProgressView()
-                            .tint(colorScheme == .dark ? .white : Tokens.primary(dark: false))
+                            .tint(Tokens.primary(dark: colorScheme == .dark))
                     } else {
                         Image(systemName: "plus")
                             .font(.title3.weight(.semibold))
-                            .foregroundColor(colorScheme == .dark ? .white : Tokens.primary(dark: false))
+                            .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
                     }
                 }
                 .frame(width: 56, height: 56)
@@ -2648,19 +2684,16 @@ struct BottomCapsuleBarView: View {
                           width: CGFloat) -> some View {
         HStack(spacing: Tokens.spaceXS) {
             Image(systemName: icon)
+                // 只有图标动：点中放大弹一下，拖动时在透镜下放大；
+                // 字不动、不跟着缩放
+                .scaleEffect(pressed ? 1.38 : lensScale)
+                .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
+                .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
             Text(title).font(.subheadline).fontWeight(.semibold)
         }
         .foregroundColor(selected
-                         ? (colorScheme == .dark
-                            ? Color.white
-                            : Tokens.primary(dark: false))
+                         ? Tokens.primary(dark: colorScheme == .dark)
                          : .secondary)
-        // 轻点未选中页签只有这个图标+文字轻轻压一下、松手回弹，
-        // 导航胶囊条和右边加号不跟着缩放；点已选中页签 pressed 恒为 false。
-        // 拖动时高亮的那个在透镜下放大（lensScale），和按压不会同时出现
-        .scaleEffect(pressed ? 0.92 : lensScale)
-        .animation(.spring(response: 0.28, dampingFraction: 0.55), value: pressed)
-        .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
         .frame(width: width, height: 44)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
@@ -3018,7 +3051,7 @@ struct HomeHeaderView: View {
                 }
                 .padding(.horizontal, Tokens.spaceM)
                 .frame(height: 44)
-                .background(Tokens.cardBackground(dark: colorScheme == .dark))
+                .background(Tokens.searchBackground(dark: colorScheme == .dark))
                 .clipShape(Capsule())
                 .animation(.spring(response: 0.32, dampingFraction: 0.55),
                            value: search.isEmpty)
@@ -3374,11 +3407,11 @@ struct ContentView: View {
             Group {
                 if syncingAll {
                     ProgressView()
-                        .tint(colorScheme == .dark ? .white : Tokens.primary(dark: false))
+                        .tint(Tokens.primary(dark: colorScheme == .dark))
                 } else {
                     Image(systemName: "plus")
                         .font(.title3.weight(.semibold))
-                        .foregroundColor(colorScheme == .dark ? .white : Tokens.primary(dark: false))
+                        .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
                 }
             }
             .frame(width: 48, height: 48)
@@ -3571,7 +3604,7 @@ struct ContentView: View {
       // 标题固定居中不动：放 principal，右边小铃铛不把它挤偏
       ToolbarItem(placement: .principal) {
           Text(title)
-              .font(.headline)
+              .font(AppTheme.current == .system ? .title3.weight(.bold) : .headline)
               .foregroundColor(.primary)
       }
       // 小铃铛只在首页右上角；红点数字是未读的信用分变化通知数。
@@ -4034,9 +4067,18 @@ struct MyView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("主题颜色，现在是\(store.theme.name)，点按\(themeExpanded ? "收起" : "展开")")
                         if themeExpanded {
+                        // 主题分类：系统 / 纯色 / 渐变，分开找
+                        ForEach([("系统", AppTheme.allCases.filter { $0 == .system }),
+                                 ("纯色", AppTheme.allCases.filter { $0 != .system && $0.gradientColors == nil }),
+                                 ("渐变", AppTheme.allCases.filter { $0.gradientColors != nil })],
+                                id: \.0) { group in
+                        VStack(alignment: .leading, spacing: Tokens.spaceS) {
+                            Text(group.0)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundColor(.secondary)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: Tokens.spaceM)],
                                   spacing: Tokens.spaceM) {
-                            ForEach(AppTheme.allCases) { theme in
+                            ForEach(group.1) { theme in
                                 Button {
                                     if store.theme != theme {
                                         Haptics.tap()
@@ -4073,6 +4115,8 @@ struct MyView: View {
                                 .accessibilityLabel("主题颜色 \(theme.name)")
                                 .accessibilityAddTraits(store.theme == theme ? .isSelected : [])
                             }
+                        }
+                        }
                         }
                         .transition(.opacity.combined(with: .move(edge: .top)))
                         }
