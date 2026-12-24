@@ -234,6 +234,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 登录成功落到信用分页面时回调全部登录 Cookie（只存本机钥匙串）
     // 第二个参数是 QQ 换游戏中心凭证的诊断（成功/失败哪一步），微信为 nil
     var onLoginSuccess: ((String, String?) -> Void)?
+    var onPunishedGames: (([String]) -> Void)?
     // 微信扫码试游戏同步回调：拼好票据的接口链接、Cookie、通没通
     // 扫码跳转 URL 上抓到的游戏票据参数（uin/key/pass_ticket 等），
     // 116 只拿 Cookie 试同步真机没通，122 起抓票据拼接口再试
@@ -884,11 +885,45 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                     self.closeButton?.setTitle("完成", for: .normal)
                     self.onLoginSuccess?(cookieString, self.exchangeDiagnostic)
                 }
-                self.dismiss(animated: true) { [weak self] in self?.onClose?() }
+                self.fetchPunishedThenDismiss()
             }
         }
     }
 
+
+    private func fetchPunishedThenDismiss() {
+        let js = """
+        fetch('https://wx.gamesafe.qq.com/cgi/proxy/penaltysvr/punish_query?query_type=3&limit=10&user_id=' + encodeURIComponent('当前微信号') + '&appeal_type=3', {credentials:'include'})
+        .then(r => r.text()).then(t => t).catch(e => '')
+        """
+        var done = false
+        let finish: ([String]) -> Void = { [weak self] names in
+            guard !done else { return }
+            done = true
+            if !names.isEmpty { self?.onPunishedGames?(names) }
+            self?.dismiss(animated: true) { [weak self] in self?.onClose?() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { finish([]) }
+        webView.evaluateJavaScript(js) { result, _ in
+            guard let text = result as? String,
+                  let data = text.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let dataObj = json["data"] as? [String: Any],
+                  let list = dataObj["punish_list"] as? [[String: Any]] else {
+                finish([]); return
+            }
+            let now = Date().timeIntervalSince1970
+            let names: [String] = list.compactMap { item -> String? in
+                guard (item["type"] as? String) == "封号",
+                      let name = item["game_name"] as? String, !name.isEmpty else { return nil }
+                let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
+                let duration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+                if start > 0, duration > 0, start + duration < now { return nil }
+                return name
+            }
+            finish(names)
+        }
+    }
 
     private func showCover(text: String) {
         hideCover()

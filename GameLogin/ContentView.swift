@@ -1317,6 +1317,15 @@ final class AppStore: ObservableObject {
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].banned = value ? true : nil
     }
+    func applyPunishedGames(_ names: [String], accountID: UUID) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
+        for g in accounts[a].games.indices
+        where names.contains(where: {
+            accounts[a].games[g].name.contains($0) || $0.contains(accounts[a].games[g].name)
+        }) {
+            accounts[a].games[g].banned = true
+        }
+    }
     // 已拉黑标记开关，和封禁互不影响，可同时标
     func setBlocked(accountID: UUID, gameID: UUID, _ value: Bool) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }),
@@ -10089,6 +10098,9 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
                 pendingMessage = "登录凭证已保存，但这次查分没成功。关掉后点信用分再试一次。"
             }
         }
+    }
+    vc.onPunishedGames = { names in
+        Task { @MainActor in store.applyPunishedGames(names, accountID: accountID) }
     }
     vc.onClose = {
         if let pendingMessage { onMessage(pendingMessage) }
