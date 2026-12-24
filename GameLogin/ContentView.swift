@@ -1788,7 +1788,7 @@ final class AppStore: ObservableObject {
 
     // 一键同步：有 CK 的号全部同步游戏时间，有信用分链接的号顺带查信用分；
     // 单个失败不影响其他号，信用分失败不影响游戏同步结果。
-    // 4 个号同时同步（用户定，2026-12-24）：以前一个一个排队，
+    // 5 个号同时同步（用户定，2026-12-24）：以前一个一个排队，
     // 一个号接口过期等超时，后面全部跟着等，转十几秒。
     // 落盘仍在主线程一个一个来（applyCKSelection 是 @MainActor），数据不会乱
     @MainActor
@@ -1806,9 +1806,9 @@ final class AppStore: ObservableObject {
         var ok = 0, updated = 0, unregistered = 0
         var failed: [String] = []
         var dnfExactErrors: [String] = []
-        // 每批 4 个同时发请求，一批完再下一批，不一下全打过去
-        for start in stride(from: 0, to: targets.count, by: 4) {
-            let batch = Array(targets[start..<min(start + 4, targets.count)])
+        // 每批 5 个同时发请求，一批完再下一批，不一下全打过去
+        for start in stride(from: 0, to: targets.count, by: 5) {
+            let batch = Array(targets[start..<min(start + 5, targets.count)])
             let results = await withTaskGroup(
                 of: (ok: Bool, updated: Int, unregistered: Int,
                      failed: String?, dnf: String?).self
