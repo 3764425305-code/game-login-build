@@ -1290,13 +1290,6 @@ final class AppStore: ObservableObject {
         accounts[a].games[g].notRegistered = notRegistered
         accounts[a].games[g].noRecord = noRecord
     }
-    // 把已添加的游戏改回未登录（添加时误记成今天的，用这个清掉）
-    func setNoRecord(accountID: UUID, gameID: UUID) {
-        guard let a = accounts.firstIndex(where: { $0.id == accountID }),
-              let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
-        accounts[a].games[g].noRecord = true
-        accounts[a].games[g].notRegistered = nil
-    }
     func addGame(accountID: UUID, name: String, iconURL: String?, lastLogin: Date,
                  noRecord: Bool = false) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
@@ -5503,12 +5496,6 @@ struct AccountDetailView: View {
                 } label: {
                     Label(item.isBanned ? "取消封禁标记" : "标记已封禁",
                           systemImage: item.isBanned ? "checkmark.shield" : "nosign")
-                }
-                if !item.isNoRecord {
-                    Button {
-                        Haptics.tap()
-                        store.setNoRecord(accountID: accountID, gameID: item.id)
-                    } label: { Label("设为未登录", systemImage: "clock.badge.xmark") }
                 }
                 Button(role: .destructive) { toDelete = item } label: {
                     Label("删除", systemImage: "trash")
