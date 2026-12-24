@@ -5617,6 +5617,8 @@ struct AccountDetailView: View {
                         undoMap[item.id] = undo
                     }
                     undoMap[item.id] = nil
+                    // 记录成功那一刻同时震一下，和对勾动画一起反馈
+                    Haptics.success()
                     withAnimation(.easeOut(duration: 0.35)) {
                         _ = successIDs.insert(item.id)
                     }
