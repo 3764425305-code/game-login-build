@@ -4823,11 +4823,11 @@ struct WarnChip: View {
 struct LowCreditChip: View {
     var body: some View {
         HStack(spacing: 2) {
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 8))
-            Text("信用分不足").font(.caption2.bold()).lineLimit(1)
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 7))
+            Text("信用分不足").font(.system(size: 9, weight: .bold)).lineLimit(1)
         }
         .foregroundColor(.white)
-        .padding(.horizontal, 6).padding(.vertical, 2)
+        .padding(.horizontal, 5).padding(.vertical, 1.5)
         .background(Color(red: 0.72, green: 0.08, blue: 0.10))
         .clipShape(Capsule())
         .fixedSize(horizontal: true, vertical: false)
@@ -4890,11 +4890,11 @@ struct CreditScoreChip: View {
 struct SocialRestrictedChip: View {
     var body: some View {
         HStack(spacing: 2) {
-            Image(systemName: "person.2.slash").font(.system(size: 8))
-            Text("限制社交").font(.caption2.bold()).lineLimit(1)
+            Image(systemName: "person.2.slash").font(.system(size: 7))
+            Text("限制社交").font(.system(size: 9, weight: .bold)).lineLimit(1)
         }
         .foregroundColor(.white)
-        .padding(.horizontal, 6).padding(.vertical, 2)
+        .padding(.horizontal, 5).padding(.vertical, 1.5)
         .background(Color(red: 0.72, green: 0.08, blue: 0.10))
         .clipShape(Capsule())
         .fixedSize(horizontal: true, vertical: false)
