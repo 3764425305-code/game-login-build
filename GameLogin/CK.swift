@@ -1,33 +1,31 @@
 //
-//  微信双CK全套方案
+//  微信双CK全套方案（修正版）
 //  ─────────────────────────────────────────────
-//  扫码一次 → 同时抓取：
-//  ① 游戏中心时间查询 ck（game.weixin.qq.com，长期有效，可原生直查）
-//  ② 信用分登录态 Cookie（gamecredit.qq.com，授权到期需重扫）
+//  信用分：App 内扫码授权（qrconnect + middle 回调）
+//  游戏时间：手填一次 ck（长期有效，已实测多日可查）
 //
-//  流程：
-//  阶段1：打开微信游戏中心页 → 用户扫码登录 → 抓到 weixin.qq.com 的 ck
-//  阶段2：自动切到信用分微信扫码（qrconnect + middle 回调）→
-//         跳到 #/creditDetails → 原生接口查分 + 存快照
+//  原因：微信游戏中心页在第三方浏览器没有二维码登录入口，
+//       打开直接带空票据调 getmygamelist → 401 白屏。
+//       只有信用分 qrconnect 能弹二维码。
 //
 
 import UIKit
 import WebKit
 
-// MARK: - 1. 共享进程池（信用分、游戏中心、主 App 共用）
+// MARK: - 共享进程池
 
 enum SharedWebPool {
     static let pool = WKProcessPool()
 }
 
-// MARK: - 2. Keychain 持久化
+// MARK: - Keychain 持久化
 
 enum AuthKeychain {
 
     enum Item: String {
-        case gameCK      = "wx_game_ck"       // 游戏中心长期 ck
-        case creditCK    = "wx_credit_ck"     // 信用分域 Cookie
-        case creditSnap  = "wx_credit_snap"   // 信用分快照 JSON
+        case gameCK     = "wx_game_ck"
+        case creditCK   = "wx_credit_ck"
+        case creditSnap = "wx_credit_snap"
     }
 
     @discardableResult
@@ -63,7 +61,7 @@ enum AuthKeychain {
     }
 }
 
-// MARK: - 3. 信用分等级配色（gamecredit.qq.com 官方 scoreLevels）
+// MARK: - 信用分等级配色
 
 enum CreditLevel {
     case bad, normal, fine, good, excellent, outstanding
@@ -78,12 +76,12 @@ enum CreditLevel {
 
     var color: UIColor {
         switch self {
-        case .bad:         return hex("#FF593D")
-        case .normal:      return hex("#F59805")
-        case .fine:        return hex("#FFCD18")
-        case .good:        return hex("#00D084")
-        case .excellent:   return hex("#0094FE")
-        case .outstanding: return hex("#7743FF")
+        case .bad:         return h("#FF593D")
+        case .normal:      return h("#F59805")
+        case .fine:        return h("#FFCD18")
+        case .good:        return h("#00D084")
+        case .excellent:   return h("#0094FE")
+        case .outstanding: return h("#7743FF")
         }
     }
 
@@ -96,7 +94,7 @@ enum CreditLevel {
     }
 }
 
-private func hex(_ s: String) -> UIColor {
+private func h(_ s: String) -> UIColor {
     var v: UInt32 = 0
     Scanner(string: s.replacingOccurrences(of: "#", with: "")).scanHexInt32(&v)
     return UIColor(red: CGFloat((v >> 16) & 0xff) / 255,
@@ -104,25 +102,30 @@ private func hex(_ s: String) -> UIColor {
                    blue: CGFloat(v & 0xff) / 255, alpha: 1)
 }
 
-// MARK: - 4. 游戏中心时间查询（长期 ck，原生直查）
+// MARK: - 游戏时间查询（手填 ck，长期直查）
 
 enum GameTimeService {
 
     private static let api = "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist"
 
-    /// 用存好的 ck 原生拉游戏列表（返回原始 JSON 字典）
+    /// 用存好的 ck 原生拉游戏列表
     static func fetch(completion: @escaping (Result<[String: Any], Error>) -> Void) {
         guard let ck = AuthKeychain.load(.gameCK), !ck.isEmpty else {
-            completion(.failure(err("尚未绑定微信游戏时间")))
+            completion(.failure(err("尚未绑定游戏时间 ck")))
             return
         }
-        request(url: api, cookie: ck,
-                referer: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html",
-                completion: completion)
+        req(url: api, cookie: ck,
+            referer: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html",
+            completion: completion)
+    }
+
+    /// 手填 ck 并保存
+    static func bindCK(_ ck: String) {
+        AuthKeychain.save(ck, for: .gameCK)
     }
 }
 
-// MARK: - 5. 信用分查询（登录态 Cookie，过期回退快照）
+// MARK: - 信用分查询（扫码授权，过期回退快照）
 
 enum CreditScoreService {
 
@@ -134,14 +137,13 @@ enum CreditScoreService {
 
     private static let api = "https://gamecredit.qq.com/api/qq/proxy/query_common_credit_detail"
 
-    /// 原生查信用分；失败自动回退到上次快照
     static func fetch(completion: @escaping (Result<Snapshot, Error>) -> Void) {
         guard let ck = AuthKeychain.load(.creditCK), !ck.isEmpty else {
             completion(fallback() ?? .failure(err("尚未授权信用分")))
             return
         }
-        request(url: api, cookie: ck,
-                referer: "https://gamecredit.qq.com/static/web/index.html") { result in
+        req(url: api, cookie: ck,
+            referer: "https://gamecredit.qq.com/static/web/index.html") { result in
             switch result {
             case .success(let json):
                 if let score = parseScore(from: json) {
@@ -154,7 +156,6 @@ enum CreditScoreService {
                     }
                     completion(.success(snap))
                 } else {
-                    // ret != 0 / GsError -6 → 授权过期，回退快照
                     completion(fallback() ?? .failure(err("信用分授权已过期，请重新扫码")))
                 }
             case .failure(let e):
@@ -163,7 +164,6 @@ enum CreditScoreService {
         }
     }
 
-    /// 容错解析：兼容 total_score / score / credit_score.total_score
     private static func parseScore(from json: [String: Any]) -> Int? {
         if let ret = json["ret"] as? Int, ret != 0 { return nil }
         func asInt(_ v: Any?) -> Int? {
@@ -189,19 +189,19 @@ enum CreditScoreService {
     }
 }
 
-// MARK: - 6. 通用原生请求（绕开 CORS）
+// MARK: - 通用原生请求
 
-private func request(url: String, cookie: String, referer: String,
-                     completion: @escaping (Result<[String: Any], Error>) -> Void) {
+private func req(url: String, cookie: String, referer: String,
+                 completion: @escaping (Result<[String: Any], Error>) -> Void) {
     guard let u = URL(string: url) else { return }
-    var req = URLRequest(url: u)
-    req.httpMethod = "GET"
-    req.setValue(cookie, forHTTPHeaderField: "Cookie")
-    req.setValue(referer, forHTTPHeaderField: "Referer")
-    req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-    req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
-                 forHTTPHeaderField: "User-Agent")
-    URLSession.shared.dataTask(with: req) { data, _, e in
+    var r = URLRequest(url: u)
+    r.httpMethod = "GET"
+    r.setValue(cookie, forHTTPHeaderField: "Cookie")
+    r.setValue(referer, forHTTPHeaderField: "Referer")
+    r.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+    r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+               forHTTPHeaderField: "User-Agent")
+    URLSession.shared.dataTask(with: r) { data, _, e in
         if let e = e { completion(.failure(e)); return }
         guard let data = data,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -216,48 +216,39 @@ private func err(_ msg: String) -> NSError {
     NSError(domain: "WXAuth", code: -1, userInfo: [NSLocalizedDescriptionKey: msg])
 }
 
-// MARK: - 7. 双步扫码授权控制器
+// MARK: - 信用分扫码授权控制器（App 内弹二维码）
 
-final class DualAuthViewController: UIViewController {
+final class CreditAuthViewController: UIViewController {
 
-    enum Stage { case gameCenter, credit, done }
+    var onScoreFetched: ((Int, String) -> Void)?
+    var onDismiss: (() -> Void)?
 
-    /// 全部完成：游戏 ck + 信用分快照都到手
-    var onFinished: (() -> Void)?
-    /// 进度提示（①游戏时间 ②信用分）
-    var onStageChanged: ((Stage) -> Void)?
-
-    private var stage: Stage = .gameCenter
     private var webView: WKWebView!
     private let statusLabel = UILabel()
 
-    // 信用分微信扫码入口（appid 为腾讯游戏信用官方）
-    private var creditEntryURL: URL {
+    private var entryURL: URL {
         let appid = "wxfe1251bd1e58b19e"
         let back = "https://gamecredit.qq.com/static/web/index.html#/creditDetails"
         let cb = "https://gamecredit.qq.com/login-ui/index.html?cPageName=middle&type=WX"
-            + "&backUrl=" + pctEncode(back) + "&appId=" + appid
+            + "&backUrl=" + pct(back) + "&appId=" + appid
         let u = "https://open.weixin.qq.com/connect/qrconnect?appid=" + appid
-            + "&scope=snsapi_login&redirect_uri=" + pctEncode(cb)
+            + "&scope=snsapi_login&redirect_uri=" + pct(cb)
             + "&state=x&login_type=jssdk&self_redirect=true&style=black"
         return URL(string: u)!
     }
-
-    private let gameCenterURL = URL(string:
-        "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html")!
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .white
         setupUI()
-        startStage(.gameCenter)
+        webView.load(URLRequest(url: entryURL))
     }
 
     private func setupUI() {
-        statusLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        statusLabel.font = .systemFont(ofSize: 14, weight: .medium)
         statusLabel.textColor = .secondaryLabel
         statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
+        statusLabel.text = "请用微信扫一扫，授权信用分查询"
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let close = UIButton(type: .system)
@@ -269,9 +260,9 @@ final class DualAuthViewController: UIViewController {
         view.addSubview(statusLabel)
         view.addSubview(close)
         NSLayoutConstraint.activate([
-            statusLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
-            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 96),
-            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -96),
+            statusLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 100),
+            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100),
             close.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
             close.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
             close.widthAnchor.constraint(equalToConstant: 60),
@@ -294,31 +285,17 @@ final class DualAuthViewController: UIViewController {
         ])
     }
 
-    private func startStage(_ s: Stage) {
-        stage = s
-        onStageChanged?(s)
-        switch s {
-        case .gameCenter:
-            statusLabel.text = "① 请用微信扫码，授权游戏时间查询"
-            webView.load(URLRequest(url: gameCenterURL))
-        case .credit:
-            statusLabel.text = "② 游戏时间已绑定，再扫一次授权信用分"
-            webView.load(URLRequest(url: creditEntryURL))
-        case .done:
-            statusLabel.text = "授权完成"
-            onFinished?()
-            dismiss(animated: true)
-        }
+    @objc private func closeTapped() {
+        onDismiss?()
+        dismiss(animated: true)
     }
 
-    @objc private func closeTapped() {
-        dismiss(animated: true)
+    private func pct(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(.init(charactersIn: ":/?&="))) ?? s
     }
 }
 
-// MARK: WKNavigationDelegate
-
-extension DualAuthViewController: WKNavigationDelegate {
+extension CreditAuthViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView,
                  decidePolicyFor navigationAction: WKNavigationAction,
@@ -333,33 +310,11 @@ extension DualAuthViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let url = webView.url?.absoluteString ?? ""
-        print("加载完成: \(url)")
+        print("信用分页加载完成: \(url)")
 
-        switch stage {
-        case .gameCenter:
-            captureGameCKIfNeeded(webView)
-        case .credit:
-            captureCreditIfNeeded(webView, url: url)
-        case .done:
-            break
-        }
-    }
+        guard url.contains("creditDetails") || url.contains("/static/web/") else { return }
 
-    /// 阶段1：抓到 weixin.qq.com 的 ck 后自动进入阶段2
-    private func captureGameCKIfNeeded(_ webView: WKWebView) {
-        webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-            guard let self = self else { return }
-            let wx = cookies.filter { $0.domain.contains("weixin.qq.com") }
-            let hasCK = wx.contains { $0.name == "ck" && !$0.value.isEmpty }
-            guard hasCK else { return }
-            let pairs = wx.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-            AuthKeychain.save(pairs, for: .gameCK)
-            DispatchQueue.main.async { self.startStage(.credit) }
-        }
-    }
-
-    /// 阶段2：到达信用分详情页或抓到 gamecredit 登录态 → 原生查分
-    private func captureCreditIfNeeded(_ webView: WKWebView, url: String) {
+        // 抓到 gamecredit 登录态 Cookie
         webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
             guard let self = self else { return }
             let gc = cookies.filter { $0.domain.contains("gamecredit.qq.com") }
@@ -367,45 +322,108 @@ extension DualAuthViewController: WKNavigationDelegate {
             let pairs = gc.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
             AuthKeychain.save(pairs, for: .creditCK)
 
-            // 到详情页后原生查一次分验证 + 存快照
-            if url.contains("creditDetails") || url.contains("/static/web/") {
-                CreditScoreService.fetch { result in
-                    if case .success(let snap) = result {
-                        print("信用分: \(snap.score) \(snap.level)")
+            // 原生查分
+            CreditScoreService.fetch { result in
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let snap):
+                        self.onScoreFetched?(snap.score, snap.level)
+                    case .failure(let e):
+                        print("查分失败: \(e.localizedDescription)")
                     }
-                    DispatchQueue.main.async { self.startStage(.done) }
+                    self.dismiss(animated: true)
                 }
             }
         }
     }
+}
 
-    private func pctEncode(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(.init(charactersIn: ":/?&="))) ?? s
+// MARK: - 游戏时间手填 ck 弹窗
+
+final class GameCKInputViewController: UIViewController {
+
+    var onBound: ((String) -> Void)?
+
+    private let textView = UITextView()
+    private let hintLabel = UILabel()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        title = "绑定游戏时间"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .cancel, target: self, action: #selector(cancelTapped))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "保存", style: .done, target: self, action: #selector(saveTapped))
+
+        hintLabel.text = """
+        如何获取 ck：
+        1. 用电脑浏览器打开 game.weixin.qq.com
+        2. 微信扫码登录
+        3. F12 → Application → Cookies → 复制全部 Cookie 值
+        4. 粘贴到下方，保存后即可长期查询
+        """
+        hintLabel.font = .systemFont(ofSize: 13)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        textView.font = .systemFont(ofSize: 13)
+        textView.layer.borderColor = UIColor.systemGray4.cgColor
+        textView.layer.borderWidth = 1
+        textView.layer.cornerRadius = 8
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        textView.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+
+        view.addSubview(hintLabel)
+        view.addSubview(textView)
+        NSLayoutConstraint.activate([
+            hintLabel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 20),
+            hintLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            hintLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            textView.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 16),
+            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
+            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+            textView.heightAnchor.constraint(equalToConstant: 160)
+        ])
+
+        // 已有 ck 则回显
+        textView.text = AuthKeychain.load(.gameCK)
+    }
+
+    @objc private func cancelTapped() { dismiss(animated: true) }
+
+    @objc private func saveTapped() {
+        let ck = textView.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ck.isEmpty else { return }
+        GameTimeService.bindCK(ck)
+        onBound?(ck)
+        dismiss(animated: true)
     }
 }
 
-// MARK: - 8. 用法
+// MARK: - 用法
 //
-// 首次绑定（两个码各扫一次）：
-//   let vc = DualAuthViewController()
+// 【信用分】扫码授权：
+//   let vc = CreditAuthViewController()
 //   vc.modalPresentationStyle = .fullScreen
-//   vc.onFinished = { /* 全部完成 */ }
+//   vc.onScoreFetched = { score, level in
+//       // score=447, level="一般"
+//   }
 //   present(vc, animated: true)
 //
-// 之后原生直查（不用再打开页面）：
+// 【游戏时间】手填 ck（只需一次）：
+//   let vc = UINavigationController(rootViewController: GameCKInputViewController())
+//   present(vc, animated: true)
+//
+// 【之后原生直查】：
 //   GameTimeService.fetch { r in
 //       if case .success(let j) = r {
 //           let list = j["my_game_list"] as? [[String: Any]] ?? []
-//           // 渲染游戏列表
 //       }
 //   }
 //   CreditScoreService.fetch { r in
 //       if case .success(let s) = r {
-//           // s.score 分数, s.level 等级；授权过期自动回退上次快照
+//           // s.score, s.level
 //       }
 //   }
-//
-// 注意：
-// - 游戏 ck 长期有效（已实测多日可查）；失效时重新走阶段1
-// - 信用分授权服务端到期，过期自动展示上次快照，需重扫阶段2
-// - ck 是账号凭证，只存本机 Keychain，不要上传或外发
