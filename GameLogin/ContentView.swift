@@ -873,10 +873,28 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
     var accountID: UUID
     // 名字存快照：账号改名/删掉后通知里仍能看清是谁
     var accountName: String
-    var oldScore: Int
-    var newScore: Int
+    // 通知种类：nil/creditChange=信用分变化，creditExpired=信用分接口失效，
+    // gameExpired=游戏接口失效。旧数据没有这个字段，照常解码
+    var kind: String?
+    var oldScore: Int?
+    var newScore: Int?
     var date: Date = Date()
     var isRead: Bool = false
+
+    var title: String {
+        switch kind {
+        case "creditExpired": return "\(accountName)信用分接口已失效"
+        case "gameExpired": return "\(accountName)游戏查询接口已失效"
+        default: return "\(accountName)信用分发生变化"
+        }
+    }
+    var subtitle: String {
+        switch kind {
+        case "creditExpired": return "请重新扫码授权"
+        case "gameExpired": return "请重新对接"
+        default: return "\(oldScore ?? 0) → \(newScore ?? 0)"
+        }
+    }
 
     static let storageKey = "wechatGame.creditNotices.v1"
 
@@ -884,7 +902,10 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
               let decoded = try? JSONDecoder().decode([CreditChangeNotice].self,
                                                       from: data) else { return [] }
-        return decoded
+        // 通知只留最近 3 天，打开 App 时过期的自动清掉
+        let cutoff = Calendar.current.date(byAdding: .day, value: -3, to: Date())
+            ?? Date()
+        return decoded.filter { $0.date >= cutoff }
     }
 
     static func saveAll(_ notices: [CreditChangeNotice]) {
@@ -912,12 +933,42 @@ final class AppStore: ObservableObject {
         creditNotices.reduce(0) { $0 + ($1.isRead ? 0 : 1) }
     }
 
+    // 通知只留最近 3 天，超出的自动清理
+    func pruneOldNotices() {
+        let cutoff = Calendar.current.date(byAdding: .day, value: -3, to: Date())
+            ?? Date()
+        if creditNotices.contains(where: { $0.date < cutoff }) {
+            creditNotices.removeAll { $0.date < cutoff }
+        }
+    }
+
     // 每天自动查分发现变化时存一条未读通知；分数没变不存
     func addCreditNotice(accountID: UUID, name: String, oldScore: Int, newScore: Int) {
         guard oldScore != newScore else { return }
+        pruneOldNotices()
         creditNotices.insert(
             CreditChangeNotice(accountID: accountID, accountName: name,
                                oldScore: oldScore, newScore: newScore),
+            at: 0)
+        if creditNotices.count > 100 {
+            creditNotices.removeLast(creditNotices.count - 100)
+        }
+    }
+
+    // 接口失效通知：同账号同种类一天只提醒一次，免得每次同步都刷一条。
+    // kind: creditExpired=信用分接口，gameExpired=游戏接口
+    func addExpiredNotice(accountID: UUID, kind: String) {
+        guard let account = accounts.first(where: { $0.id == accountID })
+        else { return }
+        pruneOldNotices()
+        let exists = creditNotices.contains {
+            $0.accountID == accountID && $0.kind == kind
+                && Calendar.current.isDateInToday($0.date)
+        }
+        guard !exists else { return }
+        creditNotices.insert(
+            CreditChangeNotice(accountID: accountID, accountName: account.name,
+                               kind: kind),
             at: 0)
         if creditNotices.count > 100 {
             creditNotices.removeLast(creditNotices.count - 100)
@@ -930,13 +981,17 @@ final class AppStore: ObservableObject {
     @discardableResult
     func addHistoryCreditNotices(accountID: UUID, name: String,
                                  entries: [(date: Date, score: Int)]) -> Int {
+        pruneOldNotices()
+        let cutoff = Calendar.current.date(byAdding: .day, value: -3, to: Date())
+            ?? Date()
         let sorted = entries.sorted { $0.date < $1.date }
         var added = 0
         for i in sorted.indices.dropFirst() {
             let old = sorted[i - 1], new = sorted[i]
-            guard old.score != new.score else { continue }
+            guard old.score != new.score, new.date >= cutoff else { continue }
             let exists = creditNotices.contains {
                 $0.accountID == accountID && $0.newScore == new.score
+                    && ($0.kind == nil || $0.kind == "creditChange")
                     && Calendar.current.isDate($0.date, inSameDayAs: new.date)
             }
             guard !exists else { continue }
@@ -1581,8 +1636,21 @@ final class AppStore: ObservableObject {
 
     // 查一次信用分并存到账号；低于100自动标记信用分不足，
     // 100及以上自动取消该标记。返回分数。
+    // 确认是接口失效（不是网络问题）时存一条失效通知，小铃铛提醒
     @MainActor
     func syncCredit(accountID: UUID) async throws -> Int {
+        do {
+            return try await syncCreditInner(accountID: accountID)
+        } catch let error as CreditError {
+            if case .expired = error {
+                addExpiredNotice(accountID: accountID, kind: "creditExpired")
+            }
+            throw error
+        }
+    }
+
+    @MainActor
+    private func syncCreditInner(accountID: UUID) async throws -> Int {
         // 优先 QQ 登录 CK（活得久，每次直接查分）；失败再退回旧信用分链接。
         // 游戏接口走授权查分真机 -29，微信不认，不再试。
         if let qq = QQCreditStore.load(accountID: accountID),
@@ -1826,9 +1894,23 @@ final class AppStore: ObservableObject {
     }
 
     // 一键/自动同步用：只更新已添加游戏，不弹窗、不加入新游戏；
-    // 接口查不到的已添加游戏同样标没注册
+    // 接口查不到的已添加游戏同样标没注册。
+    // 确认是游戏接口失效（不是网络问题）时存一条失效通知
     @MainActor
     func syncCK(accountID: UUID) async throws
+        -> (updated: Int, unregistered: Int, dnfExactError: String?) {
+        do {
+            return try await syncCKInner(accountID: accountID)
+        } catch let error as CKError {
+            if case .expired = error {
+                addExpiredNotice(accountID: accountID, kind: "gameExpired")
+            }
+            throw error
+        }
+    }
+
+    @MainActor
+    private func syncCKInner(accountID: UUID) async throws
         -> (updated: Int, unregistered: Int, dnfExactError: String?) {
         let result = try await fetchCKCandidates(accountID: accountID)
         // 接口一条都没返回多半是 CK 失效，不清旧标记、也不标全部没注册
@@ -3128,6 +3210,7 @@ struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
 struct CreditNoticeListView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) var dismiss
+    @Environment(\.colorScheme) var colorScheme
     @State private var unreadIDs: Set<UUID> = []
 
     var body: some View {
@@ -3138,7 +3221,7 @@ struct CreditNoticeListView: View {
                         Image(systemName: "bell.slash")
                             .font(.largeTitle)
                             .foregroundColor(.secondary)
-                        Text("还没有信用分变化通知")
+                        Text("还没有通知")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
@@ -3149,20 +3232,22 @@ struct CreditNoticeListView: View {
                             if let account = store.account(notice.accountID) {
                                 AvatarView(account: account, size: 44)
                             } else {
+                                // 账号已删也留名字首字，不只剩一个铃铛认不出是谁
                                 ZStack {
                                     Circle()
                                         .fill(Color.secondary.opacity(0.15))
                                         .frame(width: 44, height: 44)
-                                    Image(systemName: "bell.fill")
+                                    Text(String(notice.accountName.prefix(1)))
+                                        .font(.body.weight(.semibold))
                                         .foregroundColor(.secondary)
                                 }
                             }
                             VStack(alignment: .leading, spacing: 3) {
-                                Text("\(notice.accountName)信用分发生变化")
+                                Text(notice.title)
                                     .font(.body.weight(.semibold))
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
-                                Text("\(notice.oldScore) → \(notice.newScore)")
+                                Text(notice.subtitle)
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                             }
@@ -3191,11 +3276,14 @@ struct CreditNoticeListView: View {
                 }
             }
             .onAppear {
+                store.pruneOldNotices()
                 unreadIDs = Set(store.creditNotices.filter { !$0.isRead }.map(\.id))
                 store.markAllCreditNoticesRead()
             }
         }
         .navigationViewStyle(.stack)
+        // 完成按钮跟主题走，不再单独冒粉色
+        .tint(Tokens.primary(dark: colorScheme == .dark))
     }
 }
 
@@ -3679,8 +3767,8 @@ struct ContentView: View {
         }
         .buttonStyle(PressSpringButtonStyle(scale: 0.88))
         .accessibilityLabel(store.unreadCreditNoticeCount > 0
-                            ? "信用分变化通知，\(store.unreadCreditNoticeCount)条未读"
-                            : "信用分变化通知")
+                            ? "通知，\(store.unreadCreditNoticeCount)条未读"
+                            : "通知")
     }
 
     private func withCommonSheets<V: View>(_ view: V) -> some View {
