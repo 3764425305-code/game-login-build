@@ -629,10 +629,11 @@ extension View {
 }
 
 // 列表底部留白行：全部页面统一成「我的」页那一小条（用户定）。
-// 全部页面都留 24，和「我的」页底部 padding 一样；
-// 分组列表系统自己加的那截已在 cardList 去掉。只是空白行，不渲染内容，滑动不卡
+// 全部页面统一成「我的」页那一小条（真机量过约 30）：
+// 列表系统自己还会加约 26 的底部边距，留白行只补 4，
+// 合起来和「我的」页一样。117 留 24 时真机量到约 50，比「我的」多一截只是空白行，不渲染内容，滑动不卡
 struct ListBottomSpacer: View {
-    var height: CGFloat = 24
+    var height: CGFloat = 4
     var body: some View {
         Color.clear
             .frame(height: height)
