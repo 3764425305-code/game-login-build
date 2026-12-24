@@ -4790,11 +4790,22 @@ struct RecentGamesView: View {
 
     private func rebuild() {
         let now = Date()
-        // 最近在玩全部保留（用户定），不消失，天数一直涨
+        // 最近在玩：7天内登录过的进来，进来后保留不消失（用户定），
+        // 8天、9天、10天一直在，天数一直涨；没进来过的老游戏不进来
+        let cutoff = now.addingTimeInterval(-8 * 24 * 3600)
+        var kept = Set(UserDefaults.standard.stringArray(forKey: "recentKeptIDs") ?? [])
+        for account in store.accounts {
+            for game in account.games
+            where !game.isNotRegistered && game.lastLogin >= cutoff {
+                kept.insert("\(account.id.uuidString)-\(game.id.uuidString)")
+            }
+        }
+        UserDefaults.standard.set(Array(kept), forKey: "recentKeptIDs")
         var rows: [(lastLogin: Date, entry: Entry)] = []
         for account in store.accounts {
             for game in account.games
-            where !game.isNotRegistered {
+            where !game.isNotRegistered
+                && kept.contains("\(account.id.uuidString)-\(game.id.uuidString)") {
                 rows.append((game.lastLogin, Entry(
                     id: "\(account.id.uuidString)-\(game.id.uuidString)",
                     accountID: account.id,
