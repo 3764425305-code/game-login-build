@@ -349,6 +349,28 @@ extension View {
     }
 }
 
+// 首页滑动动画（用户看预览点头，2026-12-24）：行滑到屏幕中间变大变实，
+// 滑到上下边变小变淡，每次滑都有效果。跟滚动位置走，不是一次性入场。
+// iOS 17+ 用 visualEffect 只动 transform 不重算行内容；
+// Xs Max iOS 16 没有这个开关，退回原来的入场动画
+struct HomeRowScrollEffect: ViewModifier {
+    var index: Int = 0
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.visualEffect { view, proxy in
+                let frame = proxy.frame(in: .global)
+                let screenH = UIScreen.main.bounds.height
+                let d = min(abs(frame.midY - screenH / 2) / (screenH / 2), 1)
+                let scale = 1 - d * d * 0.10
+                let opacity = 1 - d * d * 0.75
+                return view.scaleEffect(scale).opacity(opacity)
+            }
+        } else {
+            content.listRowScrollIn(index: index)
+        }
+    }
+}
+
 // 开关：翻过去。圆钮滑动时横向拉伸（液体感），落位后弹回圆形；
 // 颜色跟主题 primary，无阴影无模糊。
 struct LiquidToggle: View {
@@ -3451,7 +3473,7 @@ struct ContentView: View {
                     } label: {
                         accountRow(account, counts: account.warnCounts(now: now))
                     }
-                    .listRowScrollIn(index: index)
+                    .modifier(HomeRowScrollEffect(index: index))
                     .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     .contextMenu {
                         Button {
