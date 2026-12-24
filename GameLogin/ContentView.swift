@@ -1708,6 +1708,17 @@ final class AppStore: ObservableObject {
                     lastQBDiag = nil
                 } catch { lastQBDiag = "\(error)" }
                 qbSeparateIDs.remove(accountID)
+                // 顺便查处罚：生效封号的游戏自动标已封禁，只加不删手动标记
+                let punished = await QQCreditFetcher.fetchPunishedGames(cookie: mergedCookie)
+                if !punished.isEmpty,
+                   let a = accounts.firstIndex(where: { $0.id == accountID }) {
+                    for g in accounts[a].games.indices
+                    where punished.contains(where: {
+                        accounts[a].games[g].name.contains($0) || $0.contains(accounts[a].games[g].name)
+                    }) {
+                        accounts[a].games[g].banned = true
+                    }
+                }
                 return try applyCreditScore(result.score, accountID: accountID)
             } catch {
                 qbSeparateIDs.insert(accountID)
@@ -8771,6 +8782,36 @@ enum QQCreditStore {
 }
 
 enum QQCreditFetcher {
+    // 处罚查询：返回当前生效封号的游戏名（wx.gamesafe.qq.com，抓包确认的接口）
+    static func fetchPunishedGames(cookie: String) async -> [String] {
+        var comps = URLComponents(string: "https://wx.gamesafe.qq.com/cgi/proxy/penaltysvr/punish_query")!
+        comps.queryItems = [
+            URLQueryItem(name: "query_type", value: "3"),
+            URLQueryItem(name: "limit", value: "10"),
+            URLQueryItem(name: "user_id", value: "当前微信号"),
+            URLQueryItem(name: "appeal_type", value: "3")
+        ]
+        guard let url = comps.url else { return [] }
+        var req = URLRequest(url: url)
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue("https://wx.gamesafe.qq.com/static/proxy/query_punish/index.html",
+                     forHTTPHeaderField: "Referer")
+        req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let dataObj = json["data"] as? [String: Any],
+              let list = dataObj["punish_list"] as? [[String: Any]] else { return [] }
+        let now = Date().timeIntervalSince1970
+        return list.compactMap { item in
+            guard (item["type"] as? String) == "封号",
+                  let name = item["game_name"] as? String, !name.isEmpty else { return nil }
+            let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
+            let duration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+            if start > 0, duration > 0, start + duration < now { return nil }
+            return name
+        }
+    }
+
     static let creditURL =
         "https://gamecredit.qq.com/api/qq/proxy/query_common_credit"
     static let userAgent =
