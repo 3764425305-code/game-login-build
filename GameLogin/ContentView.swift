@@ -5633,18 +5633,18 @@ struct AccountDetailView: View {
                         if undoMap[item.id] != nil {
                             Image(systemName: "arrow.uturn.backward")
                         } else if recordedToday {
-                            Image(systemName: "checkmark")
+                            Image(systemName: "checkmark.circle")
                         }
                         Text(undoMap[item.id].map { "撤销 \($0.seconds)" }
-                             ?? (recordedToday ? "已记录" : "记录"))
+                             ?? (recordedToday ? "记录成功" : "记录"))
                     }
                 }
                 .font(.subheadline.bold())
                 .foregroundColor(showingSuccess || recordedToday
                                  ? Color.green
                                  : Tokens.onPrimary(dark: colorScheme == .dark))
-                // 记录/已记录同宽，按钮左右边缘每行对齐
-                .frame(width: 84, height: 36)
+                // 各状态同宽，按钮左右边缘每行对齐
+                .frame(width: 96, height: 36)
                 .background(showingSuccess || recordedToday
                             ? Color.green.opacity(0.14)
                             : Tokens.primary(dark: colorScheme == .dark))
