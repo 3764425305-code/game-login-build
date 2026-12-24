@@ -3196,14 +3196,11 @@ struct HomeHeaderView: View {
     }
 }
 
-// 首页账号行防右滑误触：系统 NavigationLink 在行内横滑松手仍会当点按打开账号。
-// 这里改用点按手势触发隐藏 NavigationLink：手指一滑动（上下滚列表或左右滑），
-// 系统就取消这次点按，松手不会打开；正常轻点才进账号。
+// 首页账号行：直接用系统 NavigationLink，点一下就进详情。
 // 不能用 DragGesture 守卫——它挂在列表行上会抢滚动，首页直接滑不动（真机已验）。
 struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
     private let destination: () -> Destination
     private let label: () -> Label
-    @State private var isActive = false
 
     init(@ViewBuilder destination: @escaping () -> Destination,
          @ViewBuilder label: @escaping () -> Label) {
