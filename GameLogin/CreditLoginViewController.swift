@@ -235,7 +235,6 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 第二个参数是 QQ 换游戏中心凭证的诊断（成功/失败哪一步），微信为 nil
     var onLoginSuccess: ((String, String?) -> Void)?
     // 微信扫码试游戏同步回调：拼好票据的接口链接、Cookie、通没通
-    var onWeChatGameCK: ((String, String, Bool) -> Void)?
     // 扫码跳转 URL 上抓到的游戏票据参数（uin/key/pass_ticket 等），
     // 116 只拿 Cookie 试同步真机没通，122 起抓票据拼接口再试
     private var wxGameTicket: [String: String] = [:]
@@ -885,76 +884,11 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                     self.closeButton?.setTitle("完成", for: .normal)
                     self.onLoginSuccess?(cookieString, self.exchangeDiagnostic)
                 }
-                self.tryWeChatGameSync()
+                self.hideCover()
             }
         }
     }
 
-
-    private func tryWeChatGameSync() {
-        showCover(text: "正在试同步游戏…")
-        if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
-            webView.load(URLRequest(url: url))
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-            guard let self else { return }
-            // profile 页跳转后地址上也可能带票据，一起抓
-            if let url = self.webView.url,
-               let comp = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                for item in comp.queryItems ?? []
-                where ["uin", "key", "pass_ticket", "exportkey",
-                       "auth_session_id", "openid", "build_version"].contains(item.name) {
-                    if let v = item.value, !v.isEmpty { self.wxGameTicket[item.name] = v }
-                }
-            }
-            // 在游戏页里面直接请求，让页面自己的登录态带过去
-            let js = """
-            fetch('https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist', {credentials:'include'})
-              .then(r => r.text()).then(t => t).catch(e => '')
-            """
-            self.webView.evaluateJavaScript(js) { [weak self] result, _ in
-                guard let self else { return }
-                if let text = result as? String,
-                   let data = text.data(using: .utf8),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   json["my_game_list"] != nil {
-                    self.collectCookies { cookies in
-                        var comps = URLComponents(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist")!
-                        if !self.wxGameTicket.isEmpty {
-                            comps.queryItems = self.wxGameTicket
-                                .sorted { $0.key < $1.key }
-                                .map { URLQueryItem(name: $0.key, value: $0.value) }
-                        }
-                        self.onWeChatGameCK?(comps.url?.absoluteString ?? "", Self.cookieString(cookies), true)
-                        self.hideCover()
-                    }
-                    return
-                }
-                self.collectCookies { cookies in
-                let cookieString = Self.cookieString(cookies)
-                var comps = URLComponents(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist")!
-                if !self.wxGameTicket.isEmpty {
-                    comps.queryItems = self.wxGameTicket
-                        .sorted { $0.key < $1.key }
-                        .map { URLQueryItem(name: $0.key, value: $0.value) }
-                }
-                guard let api = comps.url else {
-                    self.onWeChatGameCK?("", cookieString, false); self.hideCover(); return
-                }
-                var req = URLRequest(url: api)
-                req.setValue(cookieString, forHTTPHeaderField: "Cookie")
-                req.setValue("https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html", forHTTPHeaderField: "Referer")
-                URLSession.shared.dataTask(with: req) { data, _, _ in
-                    let ok = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["my_game_list"] != nil
-                    DispatchQueue.main.async {
-                        self.onWeChatGameCK?(api.absoluteString, cookieString, ok)
-                        self.hideCover()
-                    }
-                }.resume()
-                }
-            }
-        }
-    }
 
     private func showCover(text: String) {
         hideCover()

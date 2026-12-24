@@ -10046,15 +10046,6 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
             }
         }
     }
-    vc.onWeChatGameCK = { apiURL, cookie, ok in
-        if ok {
-            let text = apiURL + "\nCookie: " + cookie
-            try? store.saveCK(accountID: accountID, text: text)
-            pendingMessage = (pendingMessage ?? "") + " 游戏同步通了。"
-        } else {
-            pendingMessage = (pendingMessage ?? "") + " 游戏同步没通，还得手动填接口。"
-        }
-    }
     vc.onClose = {
         if let pendingMessage { onMessage(pendingMessage) }
     }
