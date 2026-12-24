@@ -10152,7 +10152,7 @@ struct CKPasteView: View {
                             Text("删了以后这个号不能同步信用分，要重新抓接口。游戏查询接口不动。")
                         }
                     }
-                    if store.hasQQCredit(accountID: accountID) {
+                    if store.accounts.first(where: { $0.id == accountID })?.creditPlatform == "QQ", store.hasQQCredit(accountID: accountID) {
                         Button("删除已存的QQ登录", role: .destructive) {
                             showDeleteQQConfirm = true
                         }
