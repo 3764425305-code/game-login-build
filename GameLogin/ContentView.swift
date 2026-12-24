@@ -4199,7 +4199,7 @@ struct MyView: View {
                 // 底部留白给足：滑到底备份卡（导出/导入按钮）完整露在
                 // 导航上方、不被玻璃导航盖住扭曲看着在动
                 // （81版真机：点我的时导航后面的导出备份被玻璃扭动）
-                .padding(.bottom, 4)
+                .padding(.bottom, 64)
             }
             .pageBackground()
     }
