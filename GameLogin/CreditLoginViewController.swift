@@ -42,8 +42,6 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     private var webView: WKWebView!
     private var closeButton: UIButton?
     private var reportedLogin = false
-    private var wxGameFirst = false
-    private var wxGameCK: [String: String] = [:]
     private var coverView: UIView?
     // QQ 两段登录：先 ptlogin 扫码落信用分详情页（85 版 graph 扫码的
     // superkey 真机不被 jump 认、同步仍 403 没 gc_p_skey，故换 exe 入口），
@@ -309,7 +307,6 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         (function(){
           if(window.__qrOnlyTimer) return;
           if(location.hostname.indexOf('gamecredit')>=0) return;
-          if(location.hostname==='game.weixin.qq.com') return;
           if(location.hostname.indexOf('gamecenter')>=0) return;
           if(location.hostname.indexOf('gamesafe')>=0) return;
           function findQR(){
@@ -446,12 +443,8 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         config.userContentController.addUserScript(
             platform == .qq ? Self.qqViewportScript() : Self.qrOnlyScript())
         config.userContentController.add(WeakScriptMessageHandler(self), name: "qrReady")
-        config.userContentController.addUserScript(WKUserScript(
-            source: "window.WeixinJSBridge=window.WeixinJSBridge||{invoke:function(n,p,cb){if(cb)cb({err_msg:n+':ok'})},on:function(){},call:function(){}};document.addEventListener('DOMContentLoaded',function(){var e=document.createEvent('Event');e.initEvent('WeixinJSBridgeReady',true,true);document.dispatchEvent(e)});",
-            injectionTime: .atDocumentStart, forMainFrameOnly: false))
 
         webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -506,10 +499,9 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
             qrTask = Task { [weak self] in await self?.runNativeQRLogin() }
             return
         }
-        // 微信先游戏中心抓 ck，再信用分（参照 CK.swift 顺序）
-        wxGameFirst = true
-        webView.load(URLRequest(url: URL(string:
-            "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html")!))
+        let u = Self.loginURL(for: platform)
+        print("[扫码登录] 加载 URL: \(u.absoluteString)")
+        webView.load(URLRequest(url: u))
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -900,20 +892,11 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
 
 
     private func tryWeChatGameSync() {
-        hideCover()
-        if !wxGameCK.isEmpty {
-            let cookie = wxGameCK.map { "\($0.key)=\($0.value)" }
-                .joined(separator: "; ")
-            onWeChatGameCK?(
-                "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist",
-                cookie, true)
-            dismiss(animated: true)
-            return
-        }
+        showCover(text: "正在试同步游戏…")
         if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
             webView.load(URLRequest(url: url))
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             guard let self else { return }
             // profile 页跳转后地址上也可能带票据，一起抓
             if let url = self.webView.url,
@@ -1000,22 +983,6 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hideCover()
         guard let url = webView.url, let host = url.host else { return }
-        if wxGameFirst {
-            webView.configuration.websiteDataStore.httpCookieStore
-                .getAllCookies { [weak self] cookies in
-                    guard let self, self.wxGameFirst else { return }
-                    let wx = cookies.filter { $0.domain.contains("weixin.qq.com") }
-                    guard wx.contains(where: { $0.name == "ck" && !$0.value.isEmpty })
-                    else { return }
-                    for c in wx { self.wxGameCK[c.name] = c.value }
-                    self.wxGameFirst = false
-                    DispatchQueue.main.async {
-                        self.webView.load(URLRequest(
-                            url: Self.loginURL(for: .wx)))
-                    }
-                }
-            return
-        }
         if inGameCenterPhase { return }
         // QQ ptlogin 落 credit.gamesafe.qq.com 信用分详情页，
         // 微信落 gamecredit.qq.com#/creditDetails；两者都算扫码成功
@@ -1606,11 +1573,6 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                    "auth_session_id", "openid", "build_version"].contains(item.name) {
                 if let v = item.value, !v.isEmpty { wxGameTicket[item.name] = v }
             }
-        }
-        if let scheme = navigationAction.request.url?.scheme?.lowercased(),
-           !["http", "https", "about", "data", "blob"].contains(scheme) {
-            decisionHandler(.cancel)
-            return
         }
         decisionHandler(.allow)
     }
