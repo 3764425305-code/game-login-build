@@ -589,17 +589,28 @@ struct PageBackground: ViewModifier {
 extension View {
     func pageBackground() -> some View { modifier(PageBackground()) }
     // List/Form 去掉系统底色，露出页面浅灰底，行是白卡（insetGrouped）
+    @ViewBuilder
     func cardList() -> some View {
-        self.listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
+        // 底部留白和「我的」页统一（用户定）：系统分组列表自己还会加一截
+        // section 间距和底部边距，iOS 17+ 把这两截去掉，只留下面
+        // ListBottomSpacer 的一小条；老系统没有这个开关，保持原样
+        if #available(iOS 17.0, *) {
+            self.listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+                .listSectionSpacing(0)
+                .contentMargins(.bottom, 0, for: .scrollContent)
+        } else {
+            self.listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
+        }
     }
 }
 
-// 列表底部留白行：悬浮导航高 56+上留白 12，最后一项要能完整滑到导航上方，
-// 留白给足 96（79版真机：留白只有 16/24，最后一项被导航挡住）。
-// 只是空白行，不渲染内容，滑动不卡
+// 列表底部留白行：全部页面统一成「我的」页那一小条（用户定）。
+// 全部页面都留 24，和「我的」页底部 padding 一样；
+// 分组列表系统自己加的那截已在 cardList 去掉。只是空白行，不渲染内容，滑动不卡
 struct ListBottomSpacer: View {
-    var height: CGFloat = 16
+    var height: CGFloat = 24
     var body: some View {
         Color.clear
             .frame(height: height)
@@ -3754,13 +3765,13 @@ struct ContentView: View {
                         .listRowScrollIn(index: index)
                         .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     }
+                    ListBottomSpacer()
                 } header: {
                     Text("找到 \(cachedGroups.count) 个游戏，点一个看各微信号")
                         .font(.subheadline.bold())
                         .foregroundColor(.secondary)
                         .textCase(nil)
                 }
-                ListBottomSpacer()
             }
             .cardList()
         }
@@ -4401,13 +4412,13 @@ struct GameSearchDetailView: View {
                             .listRowBackground(Tokens.warnBackground(level: result.game.level,
                                                                      dark: colorScheme == .dark))
                         }
+                        ListBottomSpacer()
                     } header: {
                         Text("共 \(accountCount) 个号，\(qualifiedCount) 个已满足回归")
                             .font(.subheadline.bold())
                             .foregroundColor(qualifiedCount > 0 ? Tokens.satisfiedGreen : .secondary)
                             .textCase(nil)
                     }
-                    ListBottomSpacer()
                 }
                 .cardList()
             }
