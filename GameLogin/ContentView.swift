@@ -3221,7 +3221,7 @@ struct CreditNoticeListView: View {
                         Image(systemName: "bell.slash")
                             .font(.largeTitle)
                             .foregroundColor(.secondary)
-                        Text("还没有通知")
+                        Text("还没有新的消息通知")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                     }
