@@ -907,7 +907,30 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                     if let v = item.value, !v.isEmpty { self.wxGameTicket[item.name] = v }
                 }
             }
-            self.collectCookies { cookies in
+            // 在游戏页里面直接请求，让页面自己的登录态带过去
+            let js = """
+            fetch('https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist', {credentials:'include'})
+              .then(r => r.text()).then(t => t).catch(e => '')
+            """
+            self.webView.evaluateJavaScript(js) { [weak self] result, _ in
+                guard let self else { return }
+                if let text = result as? String,
+                   let data = text.data(using: .utf8),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   json["my_game_list"] != nil {
+                    self.collectCookies { cookies in
+                        var comps = URLComponents(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist")!
+                        if !self.wxGameTicket.isEmpty {
+                            comps.queryItems = self.wxGameTicket
+                                .sorted { $0.key < $1.key }
+                                .map { URLQueryItem(name: $0.key, value: $0.value) }
+                        }
+                        self.onWeChatGameCK?(comps.url?.absoluteString ?? "", Self.cookieString(cookies), true)
+                        self.hideCover()
+                    }
+                    return
+                }
+                self.collectCookies { cookies in
                 let cookieString = Self.cookieString(cookies)
                 var comps = URLComponents(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist")!
                 if !self.wxGameTicket.isEmpty {
@@ -928,6 +951,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                         self.hideCover()
                     }
                 }.resume()
+                }
             }
         }
     }
