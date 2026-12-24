@@ -234,7 +234,11 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 登录成功落到信用分页面时回调全部登录 Cookie（只存本机钥匙串）
     // 第二个参数是 QQ 换游戏中心凭证的诊断（成功/失败哪一步），微信为 nil
     var onLoginSuccess: ((String, String?) -> Void)?
-    var onWeChatGameCK: ((String, Bool) -> Void)?
+    // 微信扫码试游戏同步回调：拼好票据的接口链接、Cookie、通没通
+    var onWeChatGameCK: ((String, String, Bool) -> Void)?
+    // 扫码跳转 URL 上抓到的游戏票据参数（uin/key/pass_ticket 等），
+    // 116 只拿 Cookie 试同步真机没通，122 起抓票据拼接口再试
+    private var wxGameTicket: [String: String] = [:]
     var onClose: (() -> Void)?
 
     // 单例 processPool：跨多次登录保持 Cookie（Cookie 丢会导致二维码状态失效）
@@ -894,10 +898,25 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             guard let self else { return }
+            // profile 页跳转后地址上也可能带票据，一起抓
+            if let url = self.webView.url,
+               let comp = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                for item in comp.queryItems ?? []
+                where ["uin", "key", "pass_ticket", "exportkey",
+                       "auth_session_id", "openid", "build_version"].contains(item.name) {
+                    if let v = item.value, !v.isEmpty { self.wxGameTicket[item.name] = v }
+                }
+            }
             self.collectCookies { cookies in
                 let cookieString = Self.cookieString(cookies)
-                guard let api = URL(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist") else {
-                    self.onWeChatGameCK?(cookieString, false); self.hideCover(); return
+                var comps = URLComponents(string: "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist")!
+                if !self.wxGameTicket.isEmpty {
+                    comps.queryItems = self.wxGameTicket
+                        .sorted { $0.key < $1.key }
+                        .map { URLQueryItem(name: $0.key, value: $0.value) }
+                }
+                guard let api = comps.url else {
+                    self.onWeChatGameCK?("", cookieString, false); self.hideCover(); return
                 }
                 var req = URLRequest(url: api)
                 req.setValue(cookieString, forHTTPHeaderField: "Cookie")
@@ -905,7 +924,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                 URLSession.shared.dataTask(with: req) { data, _, _ in
                     let ok = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["my_game_list"] != nil
                     DispatchQueue.main.async {
-                        self.onWeChatGameCK?(cookieString, ok)
+                        self.onWeChatGameCK?(api.absoluteString, cookieString, ok)
                         self.hideCover()
                     }
                 }.resume()
@@ -1523,6 +1542,14 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                  decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         // 白名单拦截 QQ 的跨域 iframe（ptlogin）正是二维码白屏的根因之一。
+        if let url = navigationAction.request.url,
+           let comp = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            for item in comp.queryItems ?? []
+            where ["uin", "key", "pass_ticket", "exportkey",
+                   "auth_session_id", "openid", "build_version"].contains(item.name) {
+                if let v = item.value, !v.isEmpty { wxGameTicket[item.name] = v }
+            }
+        }
         decisionHandler(.allow)
     }
 

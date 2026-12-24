@@ -9640,9 +9640,9 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
             }
         }
     }
-    vc.onWeChatGameCK = { cookie, ok in
+    vc.onWeChatGameCK = { apiURL, cookie, ok in
         if ok {
-            let text = "https://game.weixin.qq.com/cgi-bin/gamecenterwap/getmygamelist\nCookie: " + cookie
+            let text = apiURL + "\nCookie: " + cookie
             try? store.saveCK(accountID: accountID, text: text)
             pendingMessage = (pendingMessage ?? "") + " 游戏同步通了。"
         } else {
