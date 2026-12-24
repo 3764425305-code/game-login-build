@@ -4947,19 +4947,16 @@ struct BannedChip: View {
     }
 }
 
-// 没注册灰色小胶囊：CK 同步后接口查不到这个已添加游戏，记录保留
+// 未注册浅橙小胶囊：CK 同步后接口查不到这个已添加游戏，记录保留
 struct NotRegisteredChip: View {
     var body: some View {
-        HStack(spacing: 3) {
-            Image(systemName: "person.crop.circle.badge.questionmark").font(.caption2)
-            Text("没注册").font(.caption.bold())
-        }
-        .foregroundColor(.secondary)
-        .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-        .background(Color.secondary.opacity(0.14))
-        .clipShape(Capsule())
-        .fixedSize(horizontal: true, vertical: false)
-        .accessibilityLabel("没注册")
+        Text("未注册").font(.caption.bold())
+            .foregroundColor(Color(red: 0.77, green: 0.42, blue: 0))
+            .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+            .background(Color(red: 1, green: 0.945, blue: 0.87))
+            .clipShape(Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("未注册")
     }
 }
 
