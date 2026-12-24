@@ -3279,6 +3279,11 @@ struct ContentView: View {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // 删除账号弹窗标题按平台叫：QQ 号不能写成微信号
+    private var deleteAccountTitle: String {
+        "删除这个\(toDelete?.accountKindLabel ?? "账号")？"
+    }
+
     // 一键同步确认框文案：单独抽出来，免得 alert 里长字符串插值让编译器类型推断超时
     private var syncConfirmMessage: String {
         var text = "将同步 \(store.ckAccountIDs.count) 个有接口 的微信号，只更新已添加游戏的最后在玩时间；接口查不到的已添加游戏会标没注册。"
@@ -3733,7 +3738,7 @@ struct ContentView: View {
 } message: {
     Text(syncMessage ?? "")
 }
-.alert(Text("删除这个\(toDelete?.accountKindLabel ?? "账号")？"), item: $toDelete) { account in
+.alert(deleteAccountTitle, item: $toDelete) { account in
     Button("取消", role: .cancel) {}
     Button("确认删除", role: .destructive) {
         // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影
