@@ -3489,13 +3489,6 @@ struct ContentView: View {
                         }
                         Button {
                             Haptics.tap()
-                            store.setCreditPlatform(account.creditPlatform == "QQ" ? "微信" : "QQ", accountID: account.id)
-                        } label: {
-                            Label(account.creditPlatform == "QQ" ? "改成微信号" : "改成QQ号",
-                                  systemImage: "arrow.left.arrow.right")
-                        }
-                        Button {
-                            Haptics.tap()
                             store.setLowCredit(accountID: account.id, !account.isLowCredit)
                         } label: {
                             Label(account.isLowCredit ? "取消信用分不足标记" : "标记信用分不足",
