@@ -7519,7 +7519,7 @@ enum CKParser {
             throw CKError.expired("errcode \(errcode) \(root["errmsg"] as? String ?? "")")
         }
         let list = findGameList(root) ?? []
-        let names: [String] = list.compactMap { item in
+        return list.compactMap { item -> CKGame? in
             guard let name = gameName(item) else { return nil }
             return CKGame(name: name, iconURL: iconURL(item),
                           lastPlayed: lastPlayedDate(item),
@@ -8807,7 +8807,7 @@ enum QQCreditFetcher {
             return ([], String(raw.prefix(120)))
         }
         let now = Date().timeIntervalSince1970
-        let names: [String] = list.compactMap { item in
+        let names: [String] = list.compactMap { item -> String? in
             guard (item["type"] as? String) == "封号",
                   let name = item["game_name"] as? String, !name.isEmpty else { return nil }
             let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
