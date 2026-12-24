@@ -5554,7 +5554,12 @@ struct AccountDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
+            // 今天已记录且不在撤销倒计时内：按钮显示已记录变灰，明天自动恢复
+            let recordedToday = undoMap[item.id] == nil && !item.isNoRecord
+                && !item.isNotRegistered
+                && Calendar.current.isDateInToday(item.lastLogin)
             Button {
+                if recordedToday { return }
                 if let undo = undoMap[item.id] {
                     // 不小心点到：5 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
@@ -5583,13 +5588,16 @@ struct AccountDetailView: View {
                         Image(systemName: "arrow.uturn.backward")
                     }
                     Text(undoMap[item.id].map { "撤销 \($0.seconds)" }
-                         ?? "记录")
+                         ?? (recordedToday ? "已记录" : "记录"))
                 }
                 .font(.subheadline.bold())
-                .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
+                .foregroundColor(recordedToday ? Color.secondary
+                                 : Tokens.onPrimary(dark: colorScheme == .dark))
                 // 记录/已记录同宽，按钮左右边缘每行对齐
                 .frame(width: 84, height: 36)
-                .background(Tokens.primary(dark: colorScheme == .dark))
+                .background(recordedToday
+                            ? Color.secondary.opacity(0.18)
+                            : Tokens.primary(dark: colorScheme == .dark))
                 .clipShape(Capsule())
                 .lineLimit(1)
             }
