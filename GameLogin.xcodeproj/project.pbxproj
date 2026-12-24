@@ -9,14 +9,14 @@
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* GameLoginApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000001 /* GameLoginApp.swift */; };
 		A10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* ContentView.swift */; };
-		A10000000000000000000003 /* CreditLoginViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* CreditLoginViewController.swift */; };
+		A10000000000000000000003 /* CK.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000003 /* CK.swift */; };
 		A10000000000000000000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		B10000000000000000000001 /* GameLoginApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameLoginApp.swift; sourceTree = "<group>"; };
 		B10000000000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		B10000000000000000000003 /* CreditLoginViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreditLoginViewController.swift; sourceTree = "<group>"; };
+		B10000000000000000000003 /* CK.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CK.swift; sourceTree = "<group>"; };
 		B10000000000000000000005 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B10000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000000000000000000007 /* GameLogin.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GameLogin.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -46,7 +46,7 @@
 			children = (
 				B10000000000000000000001 /* GameLoginApp.swift */,
 				B10000000000000000000002 /* ContentView.swift */,
-				B10000000000000000000003 /* CreditLoginViewController.swift */,
+				B10000000000000000000003 /* CK.swift */,
 				B10000000000000000000005 /* Assets.xcassets */,
 				B10000000000000000000006 /* Info.plist */,
 			);
@@ -132,7 +132,7 @@
 			files = (
 				A10000000000000000000001 /* GameLoginApp.swift in Sources */,
 				A10000000000000000000002 /* ContentView.swift in Sources */,
-				A10000000000000000000003 /* CreditLoginViewController.swift in Sources */,
+				A10000000000000000000003 /* CK.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
