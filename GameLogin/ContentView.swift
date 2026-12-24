@@ -6294,9 +6294,9 @@ struct AddAccountView: View {
                                             ? Tokens.primary(dark: colorScheme == .dark)
                                             : .secondary)
                                     if let avatar = candidate.avatar {
-                                        // 微信头像圆角方，定死 44×44 再裁，不变形
-                                        Image(uiImage: avatar).resizable().scaledToFill()
-                                            .frame(width: 44, height: 44)
+                                        // 微信头像圆角方，定死方框填图裁剪，不变形
+                                        Color.clear.frame(width: 44, height: 44)
+                                            .overlay { Image(uiImage: avatar).resizable().scaledToFill() }
                                             .clipped()
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
                                     } else {
@@ -6363,8 +6363,8 @@ struct AddAccountView: View {
                 Section {
                     HStack(spacing: Tokens.spaceL) {
                         if let pickedImage {
-                            Image(uiImage: pickedImage).resizable().scaledToFill()
-                                .frame(width: 64, height: 64)
+                            Color.clear.frame(width: 64, height: 64)
+                                .overlay { Image(uiImage: pickedImage).resizable().scaledToFill() }
                                 .clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
