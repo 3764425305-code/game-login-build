@@ -2400,6 +2400,8 @@ struct BottomCapsuleBarView: View {
     @State private var isDragging = false
     // 轻点未选中页签时被点那个图标的按压反馈；点已选中页签恒为 nil，什么都不动
     @State private var pressedIndex: Int? = nil
+    // 点中后图标弹一下再落回（字不动）；松手切页时触发
+    @State private var poppedIndex: Int? = nil
     // 液态玻璃透镜：拖动速度（pt/秒，平滑过）决定胶囊横向拉伸多少。
     // 拖得越快拉得越长、纵向越高、影子越深；手指停住速度衰减回 0，
     // 胶囊恢复拖动态的微微放大；松手弹簧落格。全是 transform，不改布局
@@ -2454,7 +2456,7 @@ struct BottomCapsuleBarView: View {
                                                startPoint: .top, endPoint: .bottom),
                                 lineWidth: 1)
                         }
-                        .frame(width: segment, height: 44)
+                        .frame(width: segment, height: 52)
                         .scaleEffect(x: dragCenterX == nil ? 1 : 1.04 + 0.12 * stretch,
                                      y: dragCenterX == nil ? 1 : 1.12 + 0.07 * stretch)
                         .shadow(color: Color.black.opacity(
@@ -2475,7 +2477,7 @@ struct BottomCapsuleBarView: View {
                             tabLabel(tab: pair.element.0, title: pair.element.1,
                                      icon: pair.element.2,
                                      selected: highlight == pair.offset,
-                                     pressed: pressedIndex == pair.offset,
+                                     pressed: pressedIndex == pair.offset || poppedIndex == pair.offset,
                                      // 拖动时高亮图标文字跟着放大，
                                      // 拖得快放得更大，停住回落
                                      lensScale: (dragCenterX != nil
@@ -2486,7 +2488,7 @@ struct BottomCapsuleBarView: View {
                     }
                     .animation(.easeOut(duration: 0.15), value: highlight)
                 }
-                .frame(width: width, height: 44)
+                .frame(width: width, height: 52)
                 .padding(6)
                 // 玻璃自动适配：iOS 26+ 真 Liquid Glass；
                 // Xs Max 等旧系统仿玻璃（渐变高光），不用 ultraThinMaterial
@@ -2579,6 +2581,12 @@ struct BottomCapsuleBarView: View {
                                 }
                                 if tabs[idx].0 != selectedTab {
                                     Haptics.tap()
+                                    poppedIndex = idx
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+                                        withAnimation(.spring(response: 0.30, dampingFraction: 0.62)) {
+                                            if poppedIndex == idx { poppedIndex = nil }
+                                        }
+                                    }
                                     onSelect(tabs[idx].0)
                                 }
                                 return
@@ -2613,7 +2621,7 @@ struct BottomCapsuleBarView: View {
                         }
                 )
             }
-            .frame(height: 56)
+            .frame(height: 64)
 
             // 右边单独圆形加号：点开菜单，不切页、选中态不变。
             // 首页原来上面三个按钮（记录/添加游戏/同步）收进这里，
@@ -2691,19 +2699,20 @@ struct BottomCapsuleBarView: View {
     private func tabLabel(tab: BottomTab, title: String, icon: String,
                           selected: Bool, pressed: Bool, lensScale: CGFloat,
                           width: CGFloat) -> some View {
-        HStack(spacing: Tokens.spaceXS) {
+        VStack(spacing: 2) {
             Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
                 // 只有图标动：点中放大弹一下，拖动时在透镜下放大；
                 // 字不动、不跟着缩放
-                .scaleEffect(pressed ? 1.38 : lensScale)
+                .scaleEffect(pressed ? 1.35 : lensScale)
                 .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
                 .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
-            Text(title).font(.subheadline).fontWeight(.semibold)
+            Text(title).font(.caption2).fontWeight(.semibold)
         }
         .foregroundColor(selected
                          ? Tokens.primary(dark: colorScheme == .dark)
                          : .secondary)
-        .frame(width: width, height: 44)
+        .frame(width: width, height: 52)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
@@ -3362,19 +3371,25 @@ struct ContentView: View {
                 }
             }
             .tint(Tokens.primary(dark: colorScheme == .dark))
-            // 加号圆叠在原生栏右边：只占右边一个圆的位置，
-            // 点按区域就是这个圆，不盖原生栏三格，透镜拖动不受影响。
-            // overlay 默认贴安全区底（原生栏上方），ignoresSafeArea 后
-            // 按离屏幕底 28pt 放，48 圆中心和原生栏对齐；
-            // 右边距 12pt 往右挪，和原生栏右边缘留出明显缝隙不贴一起
-            .overlay(alignment: .bottomTrailing) {
+            // 系统导航图标不会弹：藏起系统栏，底下换自己画的胶囊栏
+            // （真液态玻璃 + 玻璃泡滑 + 只有图标弹、字不动），
+            // 页面还是 TabView 三页，各页状态不丢
+            .toolbar(.hidden, for: .tabBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !searchFocused && !keyboardVisible {
-                    nativeAddButton
-                        .padding(.trailing, 12)
-                        .padding(.bottom, 28)
-                        // 只让加号这一块忽略底部安全区贴到原生栏高度，
-                        // TabView 本身不动，页面布局和底部留白不变
-                        .ignoresSafeArea(.container, edges: .bottom)
+                    BottomCapsuleBarView(selectedTab: $selectedTab,
+                                         onSelect: { selectTab($0) },
+                                         onAdd: { showAdd = true },
+                                         onRecord: {
+                                             if store.accounts.isEmpty { showNoAccountAlert = true }
+                                             else { showOneTapRecord = true }
+                                         },
+                                         onAddGame: {
+                                             if store.accounts.isEmpty { showNoAccountAlert = true }
+                                             else { showOneTapAdd = true }
+                                         },
+                                         onSync: { requestSyncAll() },
+                                         syncingAll: syncingAll)
                 }
             }
         ))
