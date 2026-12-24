@@ -867,7 +867,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                 closeButton?.setTitle("完成", for: .normal)
                 onLoginSuccess?(cookieString, exchangeDiagnostic)
             }
-            hideCover()
+            dismiss(animated: true) { [weak self] in self?.onClose?() }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -884,7 +884,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                     self.closeButton?.setTitle("完成", for: .normal)
                     self.onLoginSuccess?(cookieString, self.exchangeDiagnostic)
                 }
-                self.hideCover()
+                self.dismiss(animated: true) { [weak self] in self?.onClose?() }
             }
         }
     }
