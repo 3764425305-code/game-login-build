@@ -636,7 +636,7 @@ extension View {
 // 列表系统自己还会加约 26 的底部边距，留白行只补 4，
 // 合起来和「我的」页一样。117 留 24 时真机量到约 50，比「我的」多一截只是空白行，不渲染内容，滑动不卡
 struct ListBottomSpacer: View {
-    var height: CGFloat = 64
+    var height: CGFloat = 50
     var body: some View {
         Color.clear
             .frame(height: height)
@@ -4199,7 +4199,7 @@ struct MyView: View {
                 // 底部留白给足：滑到底备份卡（导出/导入按钮）完整露在
                 // 导航上方、不被玻璃导航盖住扭曲看着在动
                 // （81版真机：点我的时导航后面的导出备份被玻璃扭动）
-                .padding(.bottom, 64)
+                .padding(.bottom, 50)
             }
             .pageBackground()
     }
