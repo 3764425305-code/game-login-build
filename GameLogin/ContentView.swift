@@ -364,8 +364,8 @@ struct HomeRowScrollEffect: ViewModifier {
                 // 能完整看见的行不淡不缩（用户定）：只有滑到上下边、
                 // 快出屏幕那截才开始变小变淡
                 let t = max(0, (d - 0.80) / 0.20)
-                let scale = 1 - t * t * 0.10
-                let opacity = 1 - t * t * 0.10
+                let scale = 1 - t * 0.12
+                let opacity = 1 - t * 0.50
                 return view.scaleEffect(scale).opacity(opacity)
             }
         } else {
