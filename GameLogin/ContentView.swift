@@ -566,13 +566,16 @@ struct AdaptiveGlassModifier: ViewModifier {
             .overlay {
                 kind.shape.stroke(
                     LinearGradient(
-                        colors: [Color.white.opacity(dark ? 0.35 : 0.65),
-                                 Color.secondary.opacity(0.18)],
+                        colors: [Color.white.opacity(dark ? 0.45 : 0.9),
+                                 Color.black.opacity(dark ? 0.3 : 0.12)],
                         startPoint: .top, endPoint: .bottom),
                     lineWidth: 1)
                     .allowsHitTesting(false)
             }
             .clipShape(kind.shape)
+            // 老系统没真玻璃，靠描边+投影撑出浮起感，不再灰蒙蒙一坨
+            .shadow(color: Color.black.opacity(dark ? 0.35 : 0.14),
+                    radius: 10, y: 4)
     }
 }
 
@@ -5699,6 +5702,19 @@ enum ProfileScreenshotRecognizer {
         }.value
     }
 
+    private static func candidateScore(_ c: VNRecognizedText) -> Float {
+        var score = c.confidence
+        let letters = c.string.filter { $0.isLetter && $0.isASCII }
+        let hasUpper = letters.contains { $0.isUppercase }
+        let hasLower = letters.contains { $0.isLowercase }
+        // KOko 这种大小写乱混多半认错；全小写/全大写/首字母大写更可信
+        if hasUpper && hasLower {
+            let rest = letters.dropFirst()
+            if rest.contains(where: { $0.isUppercase }) { score -= 0.25 }
+        }
+        return score
+    }
+
     private static func recognizeSync(data: Data) -> Result {
         guard let raw = UIImage(data: data),
               let image = normalized(raw),
@@ -5781,7 +5797,12 @@ enum ProfileScreenshotRecognizer {
         // 整块当一行会被过滤或只出一个；按行拆开，各取子框再过滤
         var pairs: [(String, CGRect)] = []
         for obs in observations {
-            guard let top = obs.topCandidates(1).first, top.confidence > 0.2 else { continue }
+            // 取多个候选挑最像名字的：koko 被认成 KOko、m0NESY 被认成
+            // MONESY 都是第一候选错、后面候选对；大小写混杂的扣分
+            let cands = obs.topCandidates(5).filter { $0.confidence > 0.2 }
+            guard let top = cands.max(by: {
+                candidateScore($0) < candidateScore($1)
+            }) else { continue }
             let full = top.string
             if !full.contains("\n") {
                 pairs.append((full, obs.boundingBox))
