@@ -4790,12 +4790,11 @@ struct RecentGamesView: View {
 
     private func rebuild() {
         let now = Date()
-        // 最近在玩只要7天内的数据（用户定），超过7天不显示
-        let cutoff = now.addingTimeInterval(-8 * 24 * 3600) // 显示到7天前，8天前不进来
+        // 最近在玩全部保留（用户定），不消失，天数一直涨
         var rows: [(lastLogin: Date, entry: Entry)] = []
         for account in store.accounts {
             for game in account.games
-            where !game.isNotRegistered && game.lastLogin >= cutoff {
+            where !game.isNotRegistered {
                 rows.append((game.lastLogin, Entry(
                     id: "\(account.id.uuidString)-\(game.id.uuidString)",
                     accountID: account.id,
