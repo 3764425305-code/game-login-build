@@ -33,7 +33,7 @@ final class AutoCKViewController: UIViewController, WKNavigationDelegate {
         b.backgroundColor = .white; b.layer.cornerRadius = 18
         b.addTarget(self, action: #selector(close), for: .touchUpInside)
         view.addSubview(b)
-        webView.load(URLRequest(url: URL(string: "https://game.weixin.qq.com/")!))
+        webView.load(URLRequest(url: URL(string: "https://open.weixin.qq.com/connect/qrconnect?appid=21000501&scope=snsapi_login&redirect_uri=https%3A%2F%2Fgame.weixin.qq.com%2F&state=ck")!))
     }
     @objc func close() { dismiss(animated: true) }
     func webView(_ w: WKWebView, didFinish n: WKNavigation!) {
