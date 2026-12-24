@@ -1713,15 +1713,58 @@ final class AppStore: ObservableObject {
                 guard let credential = CreditStore.load(accountID: accountID) else {
                     throw error
                 }
-                let score = try await CreditFetcher.fetchScore(credential)
-                return try applyCreditScore(score, accountID: accountID)
+                let result = try await CreditFetcher.fetchScore(credential)
+                saveRefreshedCreditCookie(result.cookie,
+                                          credential: credential,
+                                          accountID: accountID)
+                return try applyCreditScore(result.score, accountID: accountID)
             }
         }
         guard let credential = CreditStore.load(accountID: accountID) else {
             throw CreditError.noLink
         }
-        let score = try await CreditFetcher.fetchScore(credential)
-        return try applyCreditScore(score, accountID: accountID)
+        let result = try await CreditFetcher.fetchScore(credential)
+        saveRefreshedCreditCookie(result.cookie, credential: credential,
+                                  accountID: accountID)
+        return try applyCreditScore(result.score, accountID: accountID)
+    }
+
+    // 查分成功后把服务器新发的 Cookie 存回钥匙串，下次用新钥匙
+    private func saveRefreshedCreditCookie(_ cookie: String?,
+                                           credential: CKCredential,
+                                           accountID: UUID) {
+        guard let cookie, !cookie.isEmpty, cookie != credential.cookie
+        else { return }
+        try? CreditStore.save(
+            CKCredential(url: credential.url, cookie: cookie,
+                         session: credential.session),
+            accountID: accountID)
+    }
+
+    // 每天查一次信用分：过了 0 点第一次（打开 App / 凌晨 0 点后台任务 /
+    // App 开着跨过 0 点）挨个查有凭证的号，今天查过就不再查。
+    // 变化通知优先用历史分接口；拉不到历史才退回跟上次比。
+    @MainActor
+    func runDailyCreditCheckIfNeeded() async {
+        let dayKey = "wechatGame.autoCreditDay.v1"
+        let today = Calendar.current.startOfDay(for: Date())
+        guard UserDefaults.standard.object(forKey: dayKey) as? Date != today
+        else { return }
+        UserDefaults.standard.set(today, forKey: dayKey)
+        for account in accounts where hasCreditCK(accountID: account.id) {
+            let oldScore = account.creditScore
+            guard let newScore = try? await syncCredit(accountID: account.id)
+            else { continue }
+            let history = await fetchCreditHistory(accountID: account.id)
+            if history.count >= 2 {
+                addHistoryCreditNotices(
+                    accountID: account.id, name: account.name, entries: history)
+            } else if let oldScore {
+                addCreditNotice(
+                    accountID: account.id, name: account.name,
+                    oldScore: oldScore, newScore: newScore)
+            }
+        }
     }
 
     @MainActor
@@ -3865,33 +3908,26 @@ struct ContentView: View {
 .task {
     guard !didAutoSync else { return }
     didAutoSync = true
-    // 信用分每天自动更新一次：过了 0 点第一次打开 App 时，
-    // 有登录凭证的号挨个查一次，今天查过就不再查
-    let dayKey = "wechatGame.autoCreditDay.v1"
-    let today = Calendar.current.startOfDay(for: Date())
-    if UserDefaults.standard.object(forKey: dayKey) as? Date != today {
-        UserDefaults.standard.set(today, forKey: dayKey)
-        for account in store.accounts
-        where store.hasCreditCK(accountID: account.id) {
-            let oldScore = account.creditScore
-            guard let newScore = try? await store.syncCredit(accountID: account.id)
-            else { continue }
-            // 变化通知优先用历史分接口；拉不到历史才退回跟上次比
-            let history = await store.fetchCreditHistory(accountID: account.id)
-            if history.count >= 2 {
-                store.addHistoryCreditNotices(
-                    accountID: account.id, name: account.name, entries: history)
-            } else if let oldScore {
-                store.addCreditNotice(
-                    accountID: account.id, name: account.name,
-                    oldScore: oldScore, newScore: newScore)
-            }
-        }
-    }
+    // 信用分每天自动更新一次：过了 0 点第一次打开 App 时补查
+    await store.runDailyCreditCheckIfNeeded()
     guard store.autoSyncEnabled,
           !store.ckAccountIDs.isEmpty || !store.creditAccountIDs.isEmpty else { return }
     await runSyncAll(showSuccessMessage: false)
 }
+        // App 开着跨过凌晨 0 点时准点查一次信用分，查完排下一个 0 点
+        .task {
+            while !Task.isCancelled {
+                let nextMidnight = Calendar.current.nextDate(
+                    after: Date(),
+                    matching: DateComponents(hour: 0, minute: 0, second: 0),
+                    matchingPolicy: .nextTime) ?? Date().addingTimeInterval(3600)
+                let wait = max(nextMidnight.timeIntervalSinceNow, 1)
+                try? await Task.sleep(
+                    nanoseconds: UInt64(wait * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                await store.runDailyCreditCheckIfNeeded()
+            }
+        }
     }
 
     // 手动一键同步入口共用：没 CK 提示，有 CK 弹二次确认，确认才同步
@@ -8496,7 +8532,10 @@ enum CreditParser {
 }
 
 enum CreditFetcher {
-    static func fetchScore(_ credential: CKCredential) async throws -> Int {
+    // 查分并带回服务器新发的 Cookie：服务器每次可能换新钥匙，
+    // 不存回去就一直用旧钥匙，旧的到期就失效（2026-12-24 全号失效教训）
+    static func fetchScore(_ credential: CKCredential) async throws
+        -> (score: Int, cookie: String?) {
         guard let url = URL(string: credential.url) else { throw CreditError.badText }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
@@ -8510,10 +8549,40 @@ enum CreditFetcher {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
         let data: Data
+        var refreshedCookie: String?
         do {
             let (d, response) = try await URLSession.shared.data(for: request)
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                throw CreditError.expired("HTTP \(http.statusCode)")
+            if let http = response as? HTTPURLResponse {
+                if http.statusCode != 200 {
+                    throw CreditError.expired("HTTP \(http.statusCode)")
+                }
+                // 收集这次响应新发的 Cookie，和旧的合并（同名用新的）
+                let fields = http.allHeaderFields.reduce(into: [String: String]()) {
+                    if let k = $1.key as? String, let v = $1.value as? String {
+                        $0[k] = v
+                    }
+                }
+                let fresh = HTTPCookie.cookies(
+                    withResponseHeaderFields: fields, for: url)
+                if !fresh.isEmpty {
+                    var pairs: [(String, String)] = []
+                    var seen = Set<String>()
+                    for c in fresh where seen.insert(c.name).inserted {
+                        pairs.append((c.name, c.value))
+                    }
+                    for part in (credential.cookie ?? "")
+                        .split(separator: ";") {
+                        let kv = part.split(separator: "=", maxSplits: 1)
+                        guard kv.count == 2 else { continue }
+                        let name = kv[0].trimmingCharacters(in: .whitespaces)
+                        if seen.insert(name).inserted {
+                            pairs.append((name, String(kv[1])
+                                .trimmingCharacters(in: .whitespaces)))
+                        }
+                    }
+                    refreshedCookie = pairs
+                        .map { "\($0.0)=\($0.1)" }.joined(separator: "; ")
+                }
             }
             data = d
         } catch let error as CreditError {
@@ -8521,7 +8590,7 @@ enum CreditFetcher {
         } catch {
             throw CreditError.network(error.localizedDescription)
         }
-        return try CreditParser.parseScore(data)
+        return (try CreditParser.parseScore(data), refreshedCookie)
     }
 }
 
