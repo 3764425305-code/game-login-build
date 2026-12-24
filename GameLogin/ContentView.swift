@@ -5607,15 +5607,7 @@ struct AccountDetailView: View {
                 undoMap[item.id] = (item.lastLogin, item.notRegistered,
                                     item.noRecord, 5)
                 store.record(accountID: accountID, gameID: item.id)
-                withAnimation(.easeOut(duration: 0.35)) {
-                    _ = successIDs.insert(item.id)
-                }
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_100_000_000)
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        _ = successIDs.remove(item.id)
-                    }
-                }
+                // 顺序：震一下 → 撤销倒数5秒 → 绿圈对勾记录成功 → 已记录
                 Task {
                     for _ in 0..<5 {
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -5624,6 +5616,13 @@ struct AccountDetailView: View {
                         undoMap[item.id] = undo
                     }
                     undoMap[item.id] = nil
+                    withAnimation(.easeOut(duration: 0.35)) {
+                        _ = successIDs.insert(item.id)
+                    }
+                    try? await Task.sleep(nanoseconds: 1_400_000_000)
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        _ = successIDs.remove(item.id)
+                    }
                 }
             } label: {
                 HStack(spacing: Tokens.spaceXS) {
