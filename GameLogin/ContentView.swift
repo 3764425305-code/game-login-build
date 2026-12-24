@@ -5001,16 +5001,17 @@ struct RecentGamesView: View {
 
     private func rebuild() {
         let now = Date()
-        // 最近在玩：7天内登录过的进来，进来后保留不消失（用户定），
-        // 8天、9天、10天一直在，天数一直涨；没进来过的老游戏不进来
-        let cutoff = now.addingTimeInterval(-8 * 24 * 3600)
+        // 最近在玩（用户定）：最近7天进来的保留，到30天自动清理；超7天没进过的不进来
+        let start = Calendar.current.startOfDay(for: now)
+        let enterCutoff = Calendar.current.date(byAdding: .day, value: -7, to: start) ?? now
+        let cleanCutoff = Calendar.current.date(byAdding: .day, value: -30, to: start) ?? now
         var kept = Set(UserDefaults.standard.stringArray(forKey: "recentKeptIDs") ?? [])
         for account in store.accounts {
             for game in account.games {
                 let key = "\(account.id.uuidString)-\(game.id.uuidString)"
-                if game.isNoRecord || game.isNotRegistered {
+                if game.isNoRecord || game.isNotRegistered || game.lastLogin < cleanCutoff {
                     kept.remove(key)
-                } else if game.lastLogin >= cutoff {
+                } else if game.lastLogin >= enterCutoff {
                     kept.insert(key)
                 }
             }
