@@ -5041,6 +5041,37 @@ struct RecentGamesView: View {
     }
 }
 
+// 记录成功：绿圈先画出来，对勾再一笔勾上
+struct SuccessCheckmark: View {
+    @State private var circleProgress: CGFloat = 0
+    @State private var tickProgress: CGFloat = 0
+    var body: some View {
+        ZStack {
+            Circle()
+                .trim(from: 0, to: circleProgress)
+                .stroke(Color.green, style: StrokeStyle(lineWidth: 2.5,
+                                                        lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Path { p in
+                p.move(to: CGPoint(x: 6, y: 11))
+                p.addLine(to: CGPoint(x: 9.5, y: 14.5))
+                p.addLine(to: CGPoint(x: 15, y: 7.5))
+            }
+            .trim(from: 0, to: tickProgress)
+            .stroke(Color.green, style: StrokeStyle(lineWidth: 2.5,
+                                                    lineCap: .round,
+                                                    lineJoin: .round))
+        }
+        .frame(width: 21, height: 21)
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.4)) { circleProgress = 1 }
+            withAnimation(.easeOut(duration: 0.3).delay(0.3)) {
+                tickProgress = 1
+            }
+        }
+    }
+}
+
 struct AccountDetailView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) var colorScheme
@@ -5052,6 +5083,8 @@ struct AccountDetailView: View {
     // 可同时点多个记录，每行各自5秒撤销倒计时
     @State private var undoMap: [UUID: (date: Date, notRegistered: Bool?,
                                         noRecord: Bool?, seconds: Int)] = [:]
+    // 记录成功动画：绿圈+对勾画出来，约1秒后切到撤销倒计时
+    @State private var successIDs: Set<UUID> = []
     @State private var editingGame: GameItem?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
@@ -5554,12 +5587,13 @@ struct AccountDetailView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
-            // 今天已记录且不在撤销倒计时内：按钮显示已记录变灰，明天自动恢复
+            // 今天已记录且不在撤销倒计时内：按钮显示已记录，明天自动恢复
             let recordedToday = undoMap[item.id] == nil && !item.isNoRecord
                 && !item.isNotRegistered
                 && Calendar.current.isDateInToday(item.lastLogin)
+            let showingSuccess = successIDs.contains(item.id)
             Button {
-                if recordedToday { return }
+                if recordedToday || showingSuccess { return }
                 if let undo = undoMap[item.id] {
                     // 不小心点到：5 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
@@ -5573,6 +5607,15 @@ struct AccountDetailView: View {
                 undoMap[item.id] = (item.lastLogin, item.notRegistered,
                                     item.noRecord, 5)
                 store.record(accountID: accountID, gameID: item.id)
+                withAnimation(.easeOut(duration: 0.35)) {
+                    _ = successIDs.insert(item.id)
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_100_000_000)
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        _ = successIDs.remove(item.id)
+                    }
+                }
                 Task {
                     for _ in 0..<5 {
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -5584,19 +5627,27 @@ struct AccountDetailView: View {
                 }
             } label: {
                 HStack(spacing: Tokens.spaceXS) {
-                    if undoMap[item.id] != nil {
-                        Image(systemName: "arrow.uturn.backward")
+                    if showingSuccess {
+                        SuccessCheckmark()
+                        Text("记录成功")
+                    } else {
+                        if undoMap[item.id] != nil {
+                            Image(systemName: "arrow.uturn.backward")
+                        } else if recordedToday {
+                            Image(systemName: "checkmark")
+                        }
+                        Text(undoMap[item.id].map { "撤销 \($0.seconds)" }
+                             ?? (recordedToday ? "已记录" : "记录"))
                     }
-                    Text(undoMap[item.id].map { "撤销 \($0.seconds)" }
-                         ?? (recordedToday ? "已记录" : "记录"))
                 }
                 .font(.subheadline.bold())
-                .foregroundColor(recordedToday ? Color.secondary
+                .foregroundColor(showingSuccess || recordedToday
+                                 ? Color.green
                                  : Tokens.onPrimary(dark: colorScheme == .dark))
                 // 记录/已记录同宽，按钮左右边缘每行对齐
                 .frame(width: 84, height: 36)
-                .background(recordedToday
-                            ? Color.secondary.opacity(0.18)
+                .background(showingSuccess || recordedToday
+                            ? Color.green.opacity(0.14)
                             : Tokens.primary(dark: colorScheme == .dark))
                 .clipShape(Capsule())
                 .lineLimit(1)
