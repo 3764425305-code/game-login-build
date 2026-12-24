@@ -362,11 +362,8 @@ struct ListRowScrollInModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            // 整行先合成一个整体再动，头像/胶囊/文字不逐个重画
-            .compositingGroup()
+            // iOS 16 老机型只淡入，不缩放不位移：缩放会裁头像边、滑动掉帧
             .opacity(appeared ? 1 : 0)
-            .scaleEffect(appeared ? 1 : 0.96)
-            .offset(y: appeared ? 0 : 20)
             .onAppear {
                 guard !appeared else { return }
                 // 前 8 行错开（每行晚 0.03 秒），后面的行滑到时立刻演
@@ -670,8 +667,10 @@ extension View {
                 .listSectionSpacing(0)
                 .contentMargins(.bottom, 0, for: .scrollContent)
         } else {
+            // iOS 16：去掉系统默认最小行高，行高跟新系统一致不撑高
             self.listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
         }
     }
 }
@@ -683,8 +682,13 @@ extension View {
 struct ListBottomSpacer: View {
     var height: CGFloat = 50
     var body: some View {
+        // iOS 16 系统自己多加一截底部边距，留白行相应减小，两边总高一致
+        let h: CGFloat = {
+            if #available(iOS 17.0, *) { return height }
+            return max(height - 26, 4)
+        }()
         Color.clear
-            .frame(height: height)
+            .frame(height: h)
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
