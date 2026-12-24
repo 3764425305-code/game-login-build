@@ -4518,10 +4518,12 @@ struct BackupView: View {
             }) { file in
                 ShareSheet(items: [file.url])
             }
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: [.item],
-                          allowsMultipleSelection: false) { result in
-                handleImport(result)
+            .sheet(isPresented: $showImporter) {
+                BackupDocumentPicker { result in
+                    showImporter = false
+                    handleImport(result)
+                }
+                .ignoresSafeArea()
             }
             .alert("覆盖恢复？", item: $pending) { item in
                 Button("取消", role: .cancel) {}
@@ -4587,6 +4589,35 @@ struct BackupView: View {
             message = "恢复好了：\(payload.accounts.count) 个账号、\(payload.gameCount) 个游戏记录。\(payload.ckCount > 0 ? "已恢复 \(payload.ckCount) 个号的接口。" : "这份备份没有接口，每个号重新填一次。")\(payload.creditCKCount > 0 ? "已恢复 \(payload.creditCKCount) 个号的信用分链接。" : "")\(payload.qqCreditCKCount > 0 ? "已恢复 \(payload.qqCreditCKCount) 个号的QQ登录。" : "")"
         } catch {
             message = error.localizedDescription
+        }
+    }
+}
+
+// 系统选文件页：SwiftUI 的 fileImporter 在容器里选文件点了没反应，改用系统文档选择器
+struct BackupDocumentPicker: UIViewControllerRepresentable {
+    var onPick: (Result<[URL], Error>) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var onPick: (Result<[URL], Error>) -> Void
+        init(onPick: @escaping (Result<[URL], Error>) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPick(.success(urls))
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(.success([]))
         }
     }
 }
