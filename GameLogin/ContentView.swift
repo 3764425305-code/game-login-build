@@ -4556,19 +4556,27 @@ struct BackupView: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
+        // 选文件页还没关完就弹确认框，旧系统上弹窗会被吞、看着点了没反应；
+        // 先把结果算好，等选文件页关掉再弹。
+        var nextPending: PendingBackup?
+        var nextMessage: String?
         switch result {
         case .failure(let error):
-            message = "选文件失败：\(error.localizedDescription)"
+            nextMessage = "选文件失败：\(error.localizedDescription)"
         case .success(let urls):
             guard let url = urls.first else { return }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 let data = try Data(contentsOf: url)
-                pending = PendingBackup(payload: try store.decodeBackup(data))
+                nextPending = PendingBackup(payload: try store.decodeBackup(data))
             } catch {
-                message = error.localizedDescription
+                nextMessage = error.localizedDescription
             }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            pending = nextPending
+            message = nextMessage
         }
     }
 
