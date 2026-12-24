@@ -5049,7 +5049,7 @@ struct AccountDetailView: View {
     @State private var search = ""
     @State private var showAdd = false
     @State private var toDelete: GameItem?
-    // 可同时点多个记录，每行各自3秒撤销倒计时
+    // 可同时点多个记录，每行各自5秒撤销倒计时
     @State private var undoMap: [UUID: (date: Date, notRegistered: Bool?,
                                         noRecord: Bool?, seconds: Int)] = [:]
     @State private var editingGame: GameItem?
@@ -5556,7 +5556,7 @@ struct AccountDetailView: View {
             .clipped()
             Button {
                 if let undo = undoMap[item.id] {
-                    // 不小心点到：3 秒内再点一次撤销，恢复原日期
+                    // 不小心点到：5 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
                                      date: undo.date,
                                      notRegistered: undo.notRegistered,
@@ -5566,10 +5566,10 @@ struct AccountDetailView: View {
                 }
                 Haptics.success()
                 undoMap[item.id] = (item.lastLogin, item.notRegistered,
-                                    item.noRecord, 3)
+                                    item.noRecord, 5)
                 store.record(accountID: accountID, gameID: item.id)
                 Task {
-                    for _ in 0..<3 {
+                    for _ in 0..<5 {
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
                         guard var undo = undoMap[item.id] else { return }
                         undo.seconds -= 1
