@@ -397,9 +397,8 @@ struct HomeRowScrollEffect: ViewModifier {
                 // 能完整看见的行不淡不缩（用户定）：只有滑到上下边、
                 // 快出屏幕那截才开始变小变淡
                 let t = max(0, (d - 0.80) / 0.20)
-                let scale = 1 - t * 0.12
-                let opacity = 1 - t * 0.50
-                return view.scaleEffect(scale).opacity(opacity)
+                // 只淡不缩：缩放会挡点击，淡入淡出不挡
+                return view.opacity(1 - t * 0.50)
             }
         } else {
             // iOS 16 老机型不做入场动画，滑动跟手优先
@@ -5848,8 +5847,8 @@ enum ProfileScreenshotRecognizer {
     }
 
     private static func crop(_ cg: CGImage, rect: CGRect) -> UIImage? {
-        // 正方形裁剪：贴边时整体平移回图内，不切成非正方形
-        let side = min(rect.width, rect.height, CGFloat(cg.width), CGFloat(cg.height))
+        // 正方形裁剪：往里收 6%，不带截图里头像的圆角白边
+        let side = min(rect.width, rect.height, CGFloat(cg.width), CGFloat(cg.height)) * 0.88
         guard side >= 16 else { return nil }
         let x = min(max(rect.midX - side / 2, 0), CGFloat(cg.width) - side)
         let y = min(max(rect.midY - side / 2, 0), CGFloat(cg.height) - side)
