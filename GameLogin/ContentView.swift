@@ -402,7 +402,8 @@ struct HomeRowScrollEffect: ViewModifier {
                 return view.scaleEffect(scale).opacity(opacity)
             }
         } else {
-            content.listRowScrollIn(index: index)
+            // iOS 16 老机型不做入场动画，滑动跟手优先
+            content
         }
     }
 }
