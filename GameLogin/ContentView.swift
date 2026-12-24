@@ -5396,7 +5396,7 @@ struct AccountDetailView: View {
                             creditSyncing = false
                         }
                     } else {
-                        creditMessage = "还没扫码授权，点旁边的扫码按钮授权后就能查"
+                        creditMessage = "还没扫码授权，点「\(account.creditPlatform == "QQ" ? "QQ扫码" : "微信扫码")」授权后就能查"
                     }
                 } label: {
                     HStack(spacing: Tokens.spaceXS) {
