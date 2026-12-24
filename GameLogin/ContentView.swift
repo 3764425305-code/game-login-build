@@ -720,7 +720,7 @@ struct GameItem: Identifiable, Codable, Equatable {
     var isNotRegistered: Bool { notRegistered == true }
     // 接口返回的战力/分数描述（如地下城「抗魔20.0万」），同步时更新；可选兼容旧数据
     var scoreDesc: String?
-    // 刚添加、还没记录过登录时间：添加不算记录，显示未登录，
+    // 刚添加、还没记录过登录时间：添加不算记录，显示未记录，
     // 不进最近在玩、不算超15/超30；同步到真时间或手动记录后清除
     var noRecord: Bool?
     var isNoRecord: Bool { noRecord == true }
@@ -748,9 +748,9 @@ struct GameItem: Identifiable, Codable, Equatable {
     func isReturnQualified(now: Date) -> Bool {
         !isNotRegistered && !isNoRecord && daysAgo(now: now) >= returnThreshold
     }
-    var dayText: String { isNoRecord ? "未登录" : GameItem.elapsedText(since: lastLogin) }
+    var dayText: String { isNoRecord ? "未记录" : GameItem.elapsedText(since: lastLogin) }
     func dayText(now: Date) -> String {
-        isNoRecord ? "未登录" : GameItem.elapsedText(since: lastLogin, now: now)
+        isNoRecord ? "未记录" : GameItem.elapsedText(since: lastLogin, now: now)
     }
 
     // 显示分档：分钟 / 小时 / 天（超过30天也按天数，如90天前），具体日期在小字里保留；
@@ -4718,7 +4718,7 @@ struct GameSearchDetailView: View {
     @ViewBuilder
     func returnStatusChip(game: GameItem) -> some View {
         if game.isNoRecord {
-            Text("未登录")
+            Text("未记录")
                 .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(.secondary)
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
@@ -6516,7 +6516,7 @@ struct AddGameView: View {
     @State private var searchTask: Task<Void, Never>?
 
     var daysAgo: Int { max(0, Int(daysText) ?? 0) }
-    // 添加不算记录：没填天数、没选日期就是未登录，不记成今天
+    // 添加不算记录：没填天数、没选日期就是未记录，不记成今天
     var noRecord: Bool {
         !useCustomDate && daysText.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -6545,7 +6545,7 @@ struct AddGameView: View {
                                 .keyboardType(.numberPad)
                                 .multilineTextAlignment(.trailing)
                                 .frame(width: 70)
-                            Text("天（空着=未登录，0=今天）").foregroundColor(.secondary)
+                            Text("天（空着=未记录，0=今天）").foregroundColor(.secondary)
                         }
                     }
                 } header: {
@@ -6990,7 +6990,7 @@ struct OneTapAddGameView: View {
             ? picked?.iconURL : nil
     }
     var daysAgo: Int { max(0, Int(daysText) ?? 0) }
-    // 添加不算记录：没填天数、没选日期就是未登录，不记成今天
+    // 添加不算记录：没填天数、没选日期就是未记录，不记成今天
     var noRecord: Bool {
         !useCustomDate && daysText.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -7147,7 +7147,7 @@ struct OneTapAddGameView: View {
                                     .keyboardType(.numberPad)
                                     .multilineTextAlignment(.trailing)
                                     .frame(width: 70)
-                                Text("天（空着=未登录，0=今天）").foregroundColor(.secondary)
+                                Text("天（空着=未记录，0=今天）").foregroundColor(.secondary)
                             }
                         }
                     } header: {
