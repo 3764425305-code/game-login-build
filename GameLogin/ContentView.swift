@@ -5582,7 +5582,19 @@ struct AccountDetailView: View {
                 && Calendar.current.isDateInToday(item.lastLogin)
             let showingSuccess = successIDs.contains(item.id)
             Button {
-                if recordedToday || showingSuccess { return }
+                if recordedToday || showingSuccess {
+                    // 已记录再点也有反馈：震一下+对勾动画重演
+                    Haptics.success()
+                    successIDs.remove(item.id)
+                    withAnimation(.easeOut(duration: 0.35)) {
+                        _ = successIDs.insert(item.id)
+                    }
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_400_000_000)
+                        _ = successIDs.remove(item.id)
+                    }
+                    return
+                }
                 if let undo = undoMap[item.id] {
                     // 不小心点到：5 秒内再点一次撤销，恢复原日期
                     store.undoRecord(accountID: accountID, gameID: item.id,
