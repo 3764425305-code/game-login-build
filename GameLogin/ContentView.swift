@@ -421,12 +421,13 @@ struct LiquidToggle: View {
 
     var body: some View {
         Button {
-            stretching = true
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.58)) {
+            // 一次滑过去：拉伸和滑动同一个动画，不分两段，免得看着一顿一顿
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
+                stretching = true
                 isOn.toggle()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.50)) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.72)) {
                     stretching = false
                 }
             }
@@ -438,8 +439,8 @@ struct LiquidToggle: View {
                     .frame(width: 52, height: 30)
                 Capsule()
                     .fill(Color.white)
-                    .frame(width: stretching ? 34 : 26, height: 26)
-                    .offset(x: isOn ? (stretching ? 16 : 24) : 2)
+                    .frame(width: stretching ? 32 : 26, height: 26)
+                    .offset(x: isOn ? (stretching ? 18 : 24) : 2)
             }
             .frame(width: 52, height: 30)
             .contentShape(Capsule())
