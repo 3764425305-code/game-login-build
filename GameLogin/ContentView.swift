@@ -4246,13 +4246,6 @@ struct MyView: View {
                 .padding(.bottom, 50)
             }
             .pageBackground()
-            // 禁止内容钻到液态玻璃导航底下叠加：我的页滚动区停在导航上方，
-            // 导出备份按钮不进玻璃底下，点导航时后面的字不会被扭得像在动。
-            // 碎屏机自定义导航已有 safeAreaInset 让位，不再加，免得留白翻倍
-            .padding(.bottom, {
-                if #available(iOS 26.0, *) { return CGFloat(88) }
-                return CGFloat(0)
-            }())
     }
 }
 
@@ -4280,18 +4273,19 @@ struct BackupView: View {
     }
 
     var body: some View {
-            VStack(spacing: Tokens.spaceL) {
-                VStack(spacing: Tokens.spaceS) {
+            // 备份卡改小一点：导出按钮往上挪，不和底部导航叠在一起被玻璃扭字
+            VStack(spacing: 10) {
+                VStack(spacing: 6) {
                     Image(systemName: "externaldrive.fill")
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
-                        .frame(width: 52, height: 52)
+                        .frame(width: 40, height: 40)
                         .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark))
                         .clipShape(Circle())
                     Text("现在有 \(store.accounts.count) 个账号、\(store.accounts.reduce(0) { $0 + $1.games.count }) 个游戏记录")
-                        .font(.headline)
+                        .font(.subheadline.weight(.bold))
                     Text("备份包含全部账号、游戏、头像、每号的接口 和信用分链接，导入恢复后不用重新填。含接口 的备份别发给别人。")
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
                 }
@@ -4308,7 +4302,7 @@ struct BackupView: View {
                         .font(.headline)
                         .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .frame(height: 44)
                         .primaryGlass()
                         .contentShape(Capsule())
                 }
@@ -4323,7 +4317,7 @@ struct BackupView: View {
                         .font(.headline)
                         .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 50)
+                        .frame(height: 44)
                         .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark))
                         .clipShape(Capsule())
                         .contentShape(Capsule())
@@ -4335,7 +4329,7 @@ struct BackupView: View {
                     .font(.footnote)
                     .foregroundColor(.secondary)
             }
-            .padding(Tokens.spaceL)
+            .padding(Tokens.spaceM)
             .background(Tokens.cardBackground(dark: colorScheme == .dark))
             .clipShape(RoundedRectangle(cornerRadius: Tokens.radius, style: .continuous))
             .overlay(
