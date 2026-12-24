@@ -896,7 +896,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         if let url = URL(string: "https://game.weixin.qq.com/cgi-bin/h5/static/profile_v1/profile_game.html") {
             webView.load(URLRequest(url: url))
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
             guard let self else { return }
             // profile 页跳转后地址上也可能带票据，一起抓
             if let url = self.webView.url,
