@@ -2505,7 +2505,9 @@ struct AvatarView: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill().scaleEffect(1.12)
+                // 放大裁边只给详情圆头像去白边，列表方头像不放大免得缺边
+                Image(uiImage: image).resizable().scaledToFill()
+                    .scaleEffect(round ? 1.12 : 1)
             } else {
                 DefaultAvatarView(size: size, platform: account.creditPlatform)
             }
@@ -3683,6 +3685,10 @@ struct ContentView: View {
                         accountRow(account, counts: account.warnCounts(now: now))
                     }
                     .modifier(HomeRowScrollEffect(index: index))
+                    // iOS 16（Xs Max）insetGrouped 行内左边距比新系统小，
+                    // 头像左边会被卡片裁掉一点；定死左边距两边一致
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20,
+                                              bottom: 0, trailing: 16))
                     .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     .contextMenu {
                         Button {
