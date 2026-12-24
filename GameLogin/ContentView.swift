@@ -1764,37 +1764,71 @@ final class AppStore: ObservableObject {
     }
 
     // 一键同步：有 CK 的号全部同步游戏时间，有信用分链接的号顺带查信用分；
-    // 单个失败不影响其他号，信用分失败不影响游戏同步结果
+    // 单个失败不影响其他号，信用分失败不影响游戏同步结果。
+    // 4 个号同时同步（用户定，2026-12-24）：以前一个一个排队，
+    // 一个号接口过期等超时，后面全部跟着等，转十几秒。
+    // 落盘仍在主线程一个一个来（applyCKSelection 是 @MainActor），数据不会乱
     @MainActor
     func syncAllCK() async
         -> (okAccounts: Int, updatedGames: Int,
             unregisteredGames: Int, failedNames: [String],
             dnfExactErrors: [String]) {
+        let targets = accounts.compactMap { account
+            -> (id: UUID, name: String, game: Bool, credit: Bool)? in
+            let game = hasGameSync(accountID: account.id)
+            let credit = hasCreditCK(accountID: account.id)
+            guard game || credit else { return nil }
+            return (account.id, account.name, game, credit)
+        }
         var ok = 0, updated = 0, unregistered = 0
         var failed: [String] = []
         var dnfExactErrors: [String] = []
-        for account in accounts
-        where hasGameSync(accountID: account.id) || hasCreditCK(accountID: account.id) {
-            var accountOK = false
-            if hasGameSync(accountID: account.id) {
-                do {
-                    let result = try await syncCK(accountID: account.id)
-                    updated += result.updated
-                    unregistered += result.unregistered
-                    if let e = result.dnfExactError {
-                        dnfExactErrors.append("\(account.name)：\(e)")
+        // 每批 4 个同时发请求，一批完再下一批，不一下全打过去
+        for start in stride(from: 0, to: targets.count, by: 4) {
+            let batch = Array(targets[start..<min(start + 4, targets.count)])
+            let results = await withTaskGroup(
+                of: (ok: Bool, updated: Int, unregistered: Int,
+                     failed: String?, dnf: String?).self
+            ) { group in
+                for target in batch {
+                    group.addTask { [self] in
+                        var accountOK = false
+                        var upd = 0, unreg = 0
+                        var failedName: String?
+                        var dnfError: String?
+                        if target.game {
+                            do {
+                                let result = try await syncCK(accountID: target.id)
+                                upd = result.updated
+                                unreg = result.unregistered
+                                if let e = result.dnfExactError {
+                                    dnfError = "\(target.name)：\(e)"
+                                }
+                                accountOK = true
+                            } catch {
+                                failedName = target.name
+                            }
+                        }
+                        if target.credit {
+                            if (try? await syncCredit(accountID: target.id)) != nil {
+                                accountOK = true
+                            }
+                        }
+                        return (accountOK, upd, unreg, failedName, dnfError)
                     }
-                    accountOK = true
-                } catch {
-                    failed.append(account.name)
                 }
+                var collected: [(ok: Bool, updated: Int, unregistered: Int,
+                                 failed: String?, dnf: String?)] = []
+                for await r in group { collected.append(r) }
+                return collected
             }
-            if hasCreditCK(accountID: account.id) {
-                if (try? await syncCredit(accountID: account.id)) != nil {
-                    accountOK = true
-                }
+            for r in results {
+                if r.ok { ok += 1 }
+                updated += r.updated
+                unregistered += r.unregistered
+                if let f = r.failed { failed.append(f) }
+                if let d = r.dnf { dnfExactErrors.append(d) }
             }
-            if accountOK { ok += 1 }
         }
         return (ok, updated, unregistered, failed, dnfExactErrors)
     }
