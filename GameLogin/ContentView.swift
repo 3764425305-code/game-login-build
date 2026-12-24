@@ -6293,9 +6293,11 @@ struct AddAccountView: View {
                                             ? Tokens.primary(dark: colorScheme == .dark)
                                             : .secondary)
                                     if let avatar = candidate.avatar {
+                                        // 微信头像圆角方，定死 44×44 再裁，不变形
                                         Image(uiImage: avatar).resizable().scaledToFill()
                                             .frame(width: 44, height: 44)
-                                            .clipShape(Circle())
+                                            .clipped()
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
                                     } else {
                                         DefaultAvatarView(size: 44, platform: platform)
                                     }
@@ -6362,7 +6364,8 @@ struct AddAccountView: View {
                         if let pickedImage {
                             Image(uiImage: pickedImage).resizable().scaledToFill()
                                 .frame(width: 64, height: 64)
-                                .clipShape(RoundedRectangle(cornerRadius: Tokens.radius))
+                                .clipped()
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
                         PhotosPicker(selection: $picked, matching: .images) {
                             Label("从相册选头像", systemImage: "photo.on.rectangle")
