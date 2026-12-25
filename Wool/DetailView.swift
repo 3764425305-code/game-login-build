@@ -191,7 +191,7 @@ struct DetailView: View {
                                 .font(.system(size: 28, weight: .heavy, design: .rounded))
                                 .foregroundStyle(WoolTheme.gradient)
                         }
-                        if let platform = hl.platform { keyTag(platform, WoolTheme.orange) }
+                        if let platform = hl.platform { keyTag(platform, WoolTheme.orange, big: true) }
                         if let type = hl.type { keyTag(type, WoolTheme.pink) }
                     }
                     Text(hl.cleanTitle.isEmpty ? "（无标题）" : hl.cleanTitle)
@@ -345,12 +345,12 @@ struct DetailView: View {
         }
     }
 
-    private func keyTag(_ text: String, _ color: Color) -> some View {
+    private func keyTag(_ text: String, _ color: Color, big: Bool = false) -> some View {
         Text(text)
-            .font(.caption.bold())
+            .font(big ? .system(size: 14, weight: .bold) : .caption.bold())
             .foregroundColor(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, big ? 10 : 8)
+            .padding(.vertical, big ? 5 : 4)
             .background(Capsule().fill(color.opacity(0.12)))
             .overlay(Capsule().stroke(color.opacity(0.2), lineWidth: 1))
     }

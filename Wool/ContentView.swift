@@ -612,9 +612,9 @@ struct ContentView: View {
                         if let amount = hl.amount {
                             Text(amount)
                                 .font(.system(size: 20, weight: .heavy, design: .rounded))
-                                .foregroundColor(WoolTheme.pink)
+                                .foregroundStyle(WoolTheme.gradient)
                         }
-                        if let platform = hl.platform { tag(platform, icon: "building.2", WoolTheme.orange) }
+                        if let platform = hl.platform { tag(platform, icon: "building.2", WoolTheme.orange, big: true) }
                         if let type = hl.type { tag(type, icon: "ticket", WoolTheme.pink) }
                     }
                 }
@@ -654,15 +654,15 @@ struct ContentView: View {
             .fill(Color(.secondarySystemGroupedBackground)))
     }
 
-    private func tag(_ text: String, icon: String, _ color: Color) -> some View {
+    private func tag(_ text: String, icon: String, _ color: Color, big: Bool = false) -> some View {
         HStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 10, weight: .bold))
+            Image(systemName: icon).font(.system(size: big ? 12 : 10, weight: .bold))
             Text(text)
         }
-        .font(.caption2.bold())
+        .font(big ? .system(size: 13, weight: .bold) : .caption2.bold())
         .foregroundColor(color)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
+        .padding(.horizontal, big ? 9 : 7)
+        .padding(.vertical, big ? 4 : 3)
         .background(Capsule().fill(color.opacity(0.12)))
     }
 
@@ -722,7 +722,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.8 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.9 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
