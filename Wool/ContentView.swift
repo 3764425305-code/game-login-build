@@ -414,26 +414,6 @@ struct ContentView: View {
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标题，比如农行")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
-                    } label: {
-                        Group {
-                            if store.loading {
-                                ProgressView().controlSize(.small).tint(WoolTheme.pink)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(WoolTheme.gradient)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
-                        .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
-                    }
-                    .buttonStyle(PressableStyle())
-                    .disabled(store.loading)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
                     Button { showSettings = true } label: {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 15, weight: .semibold))
