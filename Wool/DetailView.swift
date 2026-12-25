@@ -22,7 +22,6 @@ enum DetailCache {
     private static let lock = NSLock()
     private static var mem: [String: Entry] = [:]
     private static var memOrder: [String] = []
-    private static var prefetchTask: Task<Void, Never>?
     private static var migrated = false
 
     private static var dir: URL {
@@ -135,10 +134,9 @@ enum DetailCache {
             UserDefaults.standard.removeObject(forKey: k)
         }
     }
-    /// 切后台释放：内存详情清空、预取取消（磁盘保存不受影响）
+    /// 切后台释放：内存详情清空（磁盘保存不受影响）
     static func releaseMemory() {
         lock.lock(); mem = [:]; memOrder = []; lock.unlock()
-        prefetchTask?.cancel(); prefetchTask = nil
     }
     static func fetch(_ tid: String) async -> ThreadDetail? {
         var fallback = URLComponents(string: "https://api.allorigins.win/raw")!
@@ -163,17 +161,6 @@ enum DetailCache {
             }
         }
         return nil
-    }
-    /// 列表预取前 3 条（顺序拉；新一轮取消旧一轮，切后台取消）
-    static func prefetch(_ tids: [String]) {
-        prefetchTask?.cancel()
-        let first = Array(tids.prefix(3))
-        prefetchTask = Task.detached(priority: .utility) {
-            for tid in first where !isFresh(tid) {
-                if Task.isCancelled { return }
-                _ = await fetch(tid)
-            }
-        }
     }
 }
 
@@ -689,7 +676,7 @@ struct PostImageView: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var showFull = false
-    @State private var reloadToken = 0
+    @State private var started = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -713,12 +700,23 @@ struct PostImageView: View {
                 Text("图片加载失败")
                     .font(.footnote)
                     .foregroundColor(.secondary)
-            } else {
+            } else if started {
                 ProgressView().frame(maxWidth: .infinity)
+            } else {
+                // 默认不自动加载图片（省内存），点开才加载
+                Button { started = true } label: {
+                    Label("点开看图片", systemImage: "photo")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Capsule().fill(WoolTheme.gradient))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
             }
         }
-        .task(id: reloadToken) {
-            guard image == nil else { return }
+        .task(id: started) {
+            guard started, image == nil else { return }
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
             if let (data, _) = try? await WoolNet.session.data(for: req),
@@ -730,9 +728,8 @@ struct PostImageView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
-                image = nil  // 切后台释放图片内存，回前台自动重拉
-            } else if phase == .active && image == nil && !failed {
-                reloadToken += 1
+                image = nil  // 切后台释放图片内存，回前台不自动重拉，点开再看
+                started = false
             }
         }
     }
@@ -755,6 +752,9 @@ struct FullImageView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
+                .onTapGesture {
+                    if scale <= 1 { full = nil; dismiss() }
+                }
             Image(uiImage: full ?? preview)
                 .resizable()
                 .scaledToFit()
@@ -778,6 +778,17 @@ struct FullImageView: View {
                         scale = scale > 1 ? 1 : 2.5
                         lastScale = scale
                         offset = .zero; lastOffset = .zero
+                    }
+                }
+                .onTapGesture {
+                    // 单击关闭；放大状态下先还原，不误关
+                    if scale > 1 {
+                        withAnimation {
+                            scale = 1; lastScale = 1
+                            offset = .zero; lastOffset = .zero
+                        }
+                    } else {
+                        full = nil; dismiss()
                     }
                 }
             VStack {

@@ -181,8 +181,15 @@ final class WoolStore: ObservableObject {
         DetailCache.releaseMemory()
         HighlightExtractor.clearCache()
         WoolNet.releaseMemory()
+        highlights = [:]; timeTexts = [:]; authors = [:]
         toastTask?.cancel(); toastTask = nil
         toastText = nil
+    }
+    /// 回前台恢复切后台释放的预计算字典
+    func restorePrecompute() {
+        guard highlights.isEmpty, !items.isEmpty else { return }
+        let c = precompute(items)
+        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
     }
     func refresh(notifyEnabled: Bool, force: Bool = false, minInterval: TimeInterval = 60) async {
         if loading { return }
@@ -230,7 +237,7 @@ final class WoolStore: ObservableObject {
                 }
             }
             if force { scheduleToastClear() }
-            DetailCache.prefetch(list.map(\.tid))
+            // 预取默认关（省内存防后台被杀），点开详情再拉
             UserDefaults.standard.set(Array(list.map(\.tid).prefix(1200)), forKey: seenKey)
             WoolStorage.save(list, "items.json")
         } catch {
@@ -317,6 +324,7 @@ struct ContentView: View {
     @State private var search = ""
     @State private var showSettings = false
     @State private var selected: WoolItem?
+    @State private var visibleCount = 100
     @State private var confirmClear = false
     @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
@@ -377,7 +385,7 @@ struct ContentView: View {
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
-                        ForEach(shown) { item in
+                        ForEach(Array(shown.prefix(visibleCount))) { item in
                             // 稳妥导航：整行按钮只设选中项，不在点击瞬间改任何列表状态
                             // （旧版 simultaneousGesture 改已读触发列表重绘，会打断 push 转场、点不进去）
                             Button {
@@ -388,6 +396,22 @@ struct ContentView: View {
                             .buttonStyle(.plain)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                            .listRowBackground(Color.clear)
+                        }
+                        if shown.count > visibleCount {
+                            Button {
+                                visibleCount += 100
+                            } label: {
+                                Text("加载更多（还有 \(shown.count - visibleCount) 条）")
+                                    .font(.subheadline.bold())
+                                    .foregroundColor(.white)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(WoolTheme.gradient))
+                            }
+                            .buttonStyle(.plain)
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                             .listRowBackground(Color.clear)
                         }
                         Color.clear.frame(height: 28)
@@ -403,12 +427,19 @@ struct ContentView: View {
             }
             .navigationTitle("羊毛监控")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(item: $selected) { item in
-                DetailView(item: item,
-                           isFav: store.favTids.contains(item.tid),
-                           onToggleFav: { store.toggleFav(item.tid) },
-                           onRead: { store.markRead(item.tid) })
+            // iOS16 可用导航（item: 版是 iOS17 API，编译不过）
+            .navigationDestination(isPresented: Binding(
+                get: { selected != nil },
+                set: { if !$0 { selected = nil } })) {
+                if let item = selected {
+                    DetailView(item: item,
+                               isFav: store.favTids.contains(item.tid),
+                               onToggleFav: { store.toggleFav(item.tid) },
+                               onRead: { store.markRead(item.tid) })
+                }
             }
+            .onChange(of: filter) { _ in visibleCount = 100 }
+            .onChange(of: search) { _ in visibleCount = 100 }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标题，比如农行")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -445,6 +476,7 @@ struct ContentView: View {
                     // 切后台立刻释放大户内存，回来才不容易被系统终止
                     store.releaseMemory()
                 } else if phase == .active {
+                    store.restorePrecompute()
                     // 回前台轻量恢复：5分钟内不重拉全量，手动刷新不受影响
                     Task { await store.refresh(notifyEnabled: notifyEnabled, minInterval: 300) }
                 }
@@ -654,7 +686,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.1 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.2 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
