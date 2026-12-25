@@ -222,28 +222,66 @@ struct DetailView: View {
 }
 
 enum ThreadParser {
-    static func parse(html: String) -> ThreadDetail {
+    static func parse(html raw: String) -> ThreadDetail {
         var detail = ThreadDetail()
-        // 正文区域：Discuz 的 t_f 单元格，拿不到就用全文
-        var body = html
-        if let range = html.range(of: "class=\"t_f\"") {
-            let tail = String(html[range.lowerBound...])
-            if let end = tail.range(of: "</td>") {
-                body = String(tail[..<end.lowerBound])
-            } else {
-                body = tail
-            }
+        var html = raw
+        html = html.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
+        html = html.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
+        // 帖子审核中：整页只有提示，没有楼主正文
+        if html.contains("主题正在审核") || html.contains("主题审核中") {
+            detail.text = "帖子审核中，正文暂时看不到，点原帖链接查看。"
+            return detail
+        }
+        // 只取楼主正文块（第一个 comiis_messages），拿不到就如实提示，不塞整页
+        guard let body = extractOpBody(html) else {
+            detail.text = "正文解析不到，点原帖链接查看。"
+            return detail
         }
         detail.links = extract(pattern: "href=\"(https?://[^\"]+)\"", in: body)
-            .filter { !$0.contains("51kanong.com") && !$0.contains("kanongyun.com") }
+            .filter { !$0.contains("51kanong.com") && !$0.contains("kanongyun.com")
+                && !$0.contains("kanongwang.com") }
         detail.images = extract(pattern: "<img[^>]+src=\"([^\"]+)\"", in: body)
             .map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
-            .filter { $0.hasPrefix("http") }
+            .filter { $0.hasPrefix("http") && !$0.contains("avatar") && !$0.contains("logo")
+                && !$0.contains("emoji") && !$0.contains("smiley") && !$0.contains("emotion") }
         detail.text = plainText(body)
+        if detail.text.isEmpty {
+            detail.text = detail.images.isEmpty
+                ? "楼主没写文字，点原帖链接查看。"
+                : "楼主只发了图片，看下面图片/二维码。"
+        }
         // 去重保序
         detail.links = Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links
         detail.images = Array(NSOrderedSet(array: detail.images)) as? [String] ?? detail.images
         return detail
+    }
+
+    /// 取第一个楼主正文 div（comiis_messages）的内容，按 div 嵌套配平；兜底 Discuz t_f。
+    private static func extractOpBody(_ html: String) -> String? {
+        let ns = html as NSString
+        if let openRegex = try? NSRegularExpression(
+            pattern: "<div\\b[^>]*class\\s*=\\s*[\"'][^\"']*comiis_messages[^\"']*[\"'][^>]*>",
+            options: [.caseInsensitive]),
+           let open = openRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+           let tagRegex = try? NSRegularExpression(pattern: "<div\\b[^>]*>|</div>", options: [.caseInsensitive]) {
+            let start = open.range.location + open.range.length
+            var depth = 1
+            for t in tagRegex.matches(in: html, range: NSRange(location: start, length: ns.length - start)) {
+                if ns.substring(with: t.range).hasPrefix("</") { depth -= 1 } else { depth += 1 }
+                if depth == 0 {
+                    return ns.substring(with: NSRange(location: start, length: t.range.location - start))
+                }
+            }
+            return ns.substring(from: start)
+        }
+        if let tfRegex = try? NSRegularExpression(
+            pattern: "<td\\b[^>]*class\\s*=\\s*[\"'][^\"']*\\bt_f\\b[^\"']*[\"'][^>]*>([\\s\\S]*?)</td>",
+            options: [.caseInsensitive]),
+           let m = tfRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
+           m.numberOfRanges > 1 {
+            return ns.substring(with: m.range(at: 1))
+        }
+        return nil
     }
 
     private static func extract(pattern: String, in text: String) -> [String] {
@@ -266,9 +304,13 @@ enum ThreadParser {
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&quot;", with: "\"")
+        // 图标字体实体 &#xe655; 这类直接去掉
+        s = s.replacingOccurrences(of: "&#[xX][0-9a-fA-F]+;", with: "", options: .regularExpression)
+        s = String(s.unicodeScalars.filter { !(0xE000...0xF8FF).contains($0.value) })
+        let noise: Set<String> = ["导航", "发帖", "菜单", "请登录", "数据加载中", "说点什么吧...", "说点什么吧"]
         let lines = s.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .filter { !$0.isEmpty && !noise.contains($0) }
         return lines.joined(separator: "\n").prefix(2000).description
     }
 }
