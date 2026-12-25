@@ -81,8 +81,10 @@ final class WoolStore: ObservableObject {
         }
     }
 
+    private var lastRefreshAt: Date?
     func refresh(notifyEnabled: Bool) async {
         if loading { return }
+        if let last = lastRefreshAt, Date().timeIntervalSince(last) < 20, !items.isEmpty { return }
         loading = true
         defer { loading = false }
         do {
@@ -102,8 +104,14 @@ final class WoolStore: ObservableObject {
                     Self.notify(fresh)
                 }
             }
-            items = decoded.items
-            precompute(decoded.items)
+            lastRefreshAt = Date()
+            if decoded.items.map(\.tid) != items.map(\.tid) || items.isEmpty {
+                var tx = Transaction(); tx.disablesAnimations = true
+                withTransaction(tx) {
+                    items = decoded.items
+                    precompute(decoded.items)
+                }
+            }
             errorText = nil
             lastUpdated = Date()
             UserDefaults.standard.set(decoded.items.map(\.tid), forKey: seenKey)
@@ -318,7 +326,7 @@ struct ContentView: View {
             Spacer()
             headerChip(icon: "link", text: "\(linkCount)")
             headerChip(icon: "qrcode", text: "\(qrCount)")
-            if store.loading { ProgressView().tint(.white).controlSize(.small) }
+            ProgressView().tint(.white).controlSize(.small).frame(width: 18, height: 18).opacity(store.loading ? 1 : 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -417,11 +425,6 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundColor(.secondary.opacity(0.45))
-                .padding(.top, 4)
         }
         .padding(15)
         .frame(maxWidth: .infinity, alignment: .leading)
