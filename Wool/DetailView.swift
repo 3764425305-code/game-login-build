@@ -2,13 +2,67 @@ import SwiftUI
 import UIKit
 import Vision
 
-struct ThreadDetail {
+struct ThreadDetail: Codable {
     var text: String = ""
     var links: [String] = []
     var images: [String] = []
     var author: String?
     var commentKeys: [CommentKey] = []
     var commentCount: Int = 0
+}
+
+/// 详情缓存：看过/预取过的帖子秒开，后台再刷新。
+enum DetailCache {
+    private struct Entry: Codable { let at: Double; let detail: ThreadDetail }
+    static func cached(_ tid: String) -> ThreadDetail? {
+        guard let data = UserDefaults.standard.data(forKey: "detail_\(tid)"),
+              let e = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
+        return e.detail
+    }
+    static func isFresh(_ tid: String) -> Bool {
+        guard let data = UserDefaults.standard.data(forKey: "detail_\(tid)"),
+              let e = try? JSONDecoder().decode(Entry.self, from: data) else { return false }
+        return Date().timeIntervalSince1970 - e.at < 1800
+    }
+    static func store(_ tid: String, _ detail: ThreadDetail) {
+        if let data = try? JSONEncoder().encode(Entry(at: Date().timeIntervalSince1970, detail: detail)) {
+            UserDefaults.standard.set(data, forKey: "detail_\(tid)")
+        }
+        if let author = detail.author {
+            UserDefaults.standard.set(author, forKey: "author_\(tid)")
+        }
+    }
+    static func fetch(_ tid: String) async -> ThreadDetail? {
+        var fallback = URLComponents(string: "https://api.allorigins.win/raw")!
+        fallback.queryItems = [URLQueryItem(
+            name: "url", value: "https://www.51kanong.com/xyk-\(tid)-1.htm")]
+        let urls = [
+            "https://app.kiko.loc.cc:8443/kanong/xyk-\(tid)-1.htm",
+            fallback.url!.absoluteString
+        ]
+        for (i, u) in urls.enumerated() {
+            guard let url = URL(string: u) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = i == 0 ? 8 : 8
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               data.count > 200,
+               let html = String(data: data, encoding: .utf8) {
+                let parsed = ThreadParser.parse(html: html)
+                store(tid, parsed)
+                return parsed
+            }
+        }
+        return nil
+    }
+    /// 列表预取前几条（顺序拉，不抢列表；已新鲜的跳过）
+    static func prefetch(_ tids: [String]) {
+        Task.detached(priority: .utility) {
+            for tid in tids.prefix(5) where !isFresh(tid) {
+                _ = await fetch(tid)
+            }
+        }
+    }
 }
 
 struct DetailView: View {
@@ -228,43 +282,34 @@ struct DetailView: View {
     }
 
     private func load() async {
-        let html = await fetchThreadHTML(tid: item.tid)
-        loading = false
-        guard let html else {
-            loadFailed = true
+        if let hit = DetailCache.cached(item.tid) {
+            detail = hit
+            loading = false
+            await decodeQR(hit)
+            if DetailCache.isFresh(item.tid) { return }
+            // 缓存先看，后台刷新一遍
+            if let fresh = await DetailCache.fetch(item.tid) {
+                detail = fresh
+                await decodeQR(fresh)
+            }
             return
         }
-        let parsed = ThreadParser.parse(html: html)
-        detail = parsed
-        if let author = parsed.author {
-            UserDefaults.standard.set(author, forKey: "author_\(item.tid)")
+        let fetched = await DetailCache.fetch(item.tid)
+        loading = false
+        guard let fetched else {
+            loadFailed = true
+            qrChecked = true
+            return
         }
-        if !parsed.images.isEmpty {
-            qrLinks = await QRDecoder.decode(imageURLs: Array(parsed.images.prefix(4)))
-        }
-        qrChecked = true
+        detail = fetched
+        await decodeQR(fetched)
     }
 
-    private func fetchThreadHTML(tid: String) async -> String? {
-        var fallback = URLComponents(string: "https://api.allorigins.win/raw")!
-        fallback.queryItems = [URLQueryItem(
-            name: "url", value: "https://www.51kanong.com/xyk-\(tid)-1.htm")]
-        let urls = [
-            "https://app.kiko.loc.cc:8443/kanong/xyk-\(tid)-1.htm",
-            fallback.url!.absoluteString
-        ]
-        for s in urls {
-            guard let url = URL(string: s) else { continue }
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 18
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               data.count > 200,
-               let html = String(data: data, encoding: .utf8) {
-                return html
-            }
+    private func decodeQR(_ d: ThreadDetail) async {
+        if !d.images.isEmpty {
+            qrLinks = await QRDecoder.decode(imageURLs: Array(d.images.prefix(4)))
         }
-        return nil
+        qrChecked = true
     }
 
     private func runOCR(images: [String]) async {
@@ -421,7 +466,7 @@ enum QRDecoder {
         for s in imageURLs {
             guard let url = URL(string: s) else { continue }
             var req = URLRequest(url: url)
-            req.timeoutInterval = 15
+            req.timeoutInterval = 8
             guard let (data, _) = try? await URLSession.shared.data(for: req),
                   let image = UIImage(data: data),
                   let cg = image.cgImage else { continue }
@@ -470,7 +515,7 @@ struct PostImageView: View {
         }
         .task {
             var req = URLRequest(url: url)
-            req.timeoutInterval = 15
+            req.timeoutInterval = 10
             if let (data, _) = try? await URLSession.shared.data(for: req),
                let img = UIImage(data: data) {
                 image = img

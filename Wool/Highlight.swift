@@ -9,7 +9,7 @@ struct WoolHighlight {
     var hasAny: Bool { platform != nil || amount != nil || type != nil }
 }
 
-struct CommentKey: Identifiable {
+struct CommentKey: Identifiable, Codable {
     let category: String
     let author: String
     let text: String

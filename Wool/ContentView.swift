@@ -114,6 +114,7 @@ final class WoolStore: ObservableObject {
             }
             errorText = nil
             lastUpdated = Date()
+            DetailCache.prefetch(decoded.items.map(\.tid))
             UserDefaults.standard.set(decoded.items.map(\.tid), forKey: seenKey)
             if let cache = try? JSONEncoder().encode(decoded.items) {
                 UserDefaults.standard.set(cache, forKey: cacheKey)
