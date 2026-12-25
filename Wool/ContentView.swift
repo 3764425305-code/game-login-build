@@ -123,6 +123,34 @@ enum WoolFilter: String, CaseIterable {
     case all = "全部"
     case link = "有链接"
     case qr = "有二维码"
+    var icon: String {
+        switch self {
+        case .all: return "square.grid.2x2.fill"
+        case .link: return "link"
+        case .qr: return "qrcode"
+        }
+    }
+}
+
+/// 全 App 统一视觉：橙→粉渐变（与 App 图标一致）
+enum WoolTheme {
+    static let orange = Color(red: 1.0, green: 0.54, blue: 0.0)
+    static let pink = Color(red: 1.0, green: 0.18, blue: 0.47)
+    static var gradient: LinearGradient {
+        LinearGradient(colors: [orange, pink],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+}
+
+/// 按压缩小反馈
+struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7),
+                       value: configuration.isPressed)
+    }
 }
 
 struct ContentView: View {
@@ -131,6 +159,7 @@ struct ContentView: View {
     @State private var filter: WoolFilter = .all
     @State private var search = ""
     @State private var showSettings = false
+    @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
 
     private var shown: [WoolItem] {
@@ -151,20 +180,24 @@ struct ContentView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 headerCard
-                Picker("筛选", selection: $filter) {
-                    ForEach(WoolFilter.allCases, id: \.self) { f in
-                        Text(f.rawValue).tag(f)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                filterBar
 
                 if let errorText = store.errorText, store.items.isEmpty {
                     Spacer()
                     Text(errorText).foregroundColor(.secondary)
-                    Button("重试") { Task { await store.refresh(notifyEnabled: notifyEnabled) } }
-                        .padding(.top, 8)
+                    Button {
+                        Task { await store.refresh(notifyEnabled: notifyEnabled) }
+                    } label: {
+                        Label("重试", systemImage: "arrow.clockwise")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                            .shadow(color: WoolTheme.pink.opacity(0.35), radius: 8, y: 3)
+                    }
+                    .buttonStyle(PressableStyle())
+                    .padding(.top, 10)
                     Spacer()
                 } else if shown.isEmpty && !store.loading {
                     Spacer()
@@ -197,12 +230,28 @@ struct ContentView: View {
                         Task { await store.refresh(notifyEnabled: notifyEnabled) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(WoolTheme.gradient)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                            .rotationEffect(.degrees(store.loading ? 360 : 0))
+                            .animation(store.loading
+                                       ? .linear(duration: 0.9).repeatForever(autoreverses: false)
+                                       : .default, value: store.loading)
                     }
+                    .buttonStyle(PressableStyle())
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { showSettings = true } label: {
-                        Image(systemName: "gearshape")
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(WoolTheme.gradient)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                            .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
                     }
+                    .buttonStyle(PressableStyle())
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -218,76 +267,164 @@ struct ContentView: View {
     }
 
     private var headerCard: some View {
-        HStack(spacing: 12) {
-            Text("羊")
-                .font(.title2.bold())
-                .foregroundColor(.white)
-                .frame(width: 46, height: 46)
-                .background(
-                    LinearGradient(colors: [.orange, .pink],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing))
-                .cornerRadius(13)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("今日羊毛")
-                    .font(.headline)
-                Text(store.items.isEmpty ? "正在拉取…" :
-                        "共 \(store.items.count) 条 · 最新 \(WoolDate.text(store.items.first?.date))")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+        let linkCount = store.items.filter(\.hasLink).count
+        let qrCount = store.items.filter(\.hasQr).count
+        return ZStack(alignment: .topLeading) {
+            WoolTheme.gradient
+            // 装饰光圈（静态，不参与动画）
+            Circle().fill(Color.white.opacity(0.16))
+                .frame(width: 150, height: 150).offset(x: 230, y: -80)
+            Circle().fill(Color.white.opacity(0.10))
+                .frame(width: 90, height: 90).offset(x: -30, y: 70)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    Text("羊")
+                        .font(.system(size: 24, weight: .heavy, design: .rounded))
+                        .foregroundStyle(WoolTheme.gradient)
+                        .frame(width: 50, height: 50)
+                        .background(RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(Color.white))
+                        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("今日羊毛")
+                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                            .foregroundColor(.white)
+                        Text(store.items.isEmpty ? "正在拉取…" :
+                                "最新 \(WoolDate.text(store.items.first?.date)) · 新羊毛第一时间提醒你")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    Spacer()
+                    if store.loading {
+                        ProgressView().tint(.white)
+                    }
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text("\(store.items.count)")
+                            .font(.system(size: 34, weight: .heavy, design: .rounded))
+                            .foregroundColor(.white)
+                        Text("条")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                    headerChip(icon: "link", text: "有链接 \(linkCount)")
+                    headerChip(icon: "qrcode", text: "有二维码 \(qrCount)")
+                    Spacer()
+                }
             }
-            Spacer()
-            if store.loading { ProgressView() }
+            .padding(16)
         }
-        .padding(14)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(18)
-        .shadow(color: .black.opacity(0.05), radius: 8, y: 2)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: WoolTheme.pink.opacity(0.35), radius: 14, y: 6)
         .padding(.horizontal, 16)
         .padding(.top, 10)
     }
 
-    private func row(_ item: WoolItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(alignment: .top, spacing: 6) {
-                if store.newTids.contains(item.tid) {
-                    Text("新")
-                        .font(.caption2.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.red)
-                        .cornerRadius(4)
-                }
-                Text(item.title)
-                    .font(.body)
-                    .lineLimit(2)
-            }
-            HStack(spacing: 8) {
-                Text(WoolDate.text(item.date))
-                if item.hasLink { tag("有链接", .blue) }
-                if item.hasQr { tag("有二维码", .purple) }
-            }
-            .font(.caption)
-            .foregroundColor(.secondary)
+    private func headerChip(icon: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 11, weight: .bold))
+            Text(text).font(.caption.bold())
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground))
-        .cornerRadius(16)
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.primary.opacity(0.05), lineWidth: 1))
-        .shadow(color: .black.opacity(0.04), radius: 6, y: 2)
+        .foregroundColor(.white)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.white.opacity(0.22)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
     }
 
-    private func tag(_ text: String, _ color: Color) -> some View {
-        Text(text)
-            .font(.caption2)
-            .foregroundColor(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(color.opacity(0.12))
-            .cornerRadius(4)
+    private var filterBar: some View {
+        HStack(spacing: 4) {
+            ForEach(WoolFilter.allCases, id: \.self) { f in
+                let selected = filter == f
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                        filter = f
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: f.icon)
+                            .font(.system(size: 13, weight: .bold))
+                        Text(f.rawValue)
+                            .font(.subheadline.bold())
+                    }
+                    .foregroundColor(selected ? .white : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background {
+                        if selected {
+                            Capsule().fill(WoolTheme.gradient)
+                                .shadow(color: WoolTheme.pink.opacity(0.35), radius: 8, y: 3)
+                                .matchedGeometryEffect(id: "filterPill", in: filterNS)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle())
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
+        .overlay(Capsule().stroke(Color.primary.opacity(0.05), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func row(_ item: WoolItem) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 6) {
+                    if store.newTids.contains(item.tid) {
+                        Text("新")
+                            .font(.caption2.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                    }
+                    Text(item.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineSpacing(2)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 7) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "clock").font(.system(size: 11))
+                        Text(WoolDate.text(item.date))
+                    }
+                    if item.hasLink { tag("有链接", icon: "link", WoolTheme.orange) }
+                    if item.hasQr { tag("有二维码", icon: "qrcode", WoolTheme.pink) }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(.secondary.opacity(0.45))
+                .padding(.top, 4)
+        }
+        .padding(15)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(Color(.secondarySystemGroupedBackground)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.primary.opacity(0.05), lineWidth: 1))
+        .shadow(color: .black.opacity(0.045), radius: 7, y: 3)
+    }
+
+    private func tag(_ text: String, icon: String, _ color: Color) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 10, weight: .bold))
+            Text(text)
+        }
+        .font(.caption2.bold())
+        .foregroundColor(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(color.opacity(0.12)))
+        .overlay(Capsule().stroke(color.opacity(0.18), lineWidth: 1))
     }
 
     private var settingsSheet: some View {
@@ -317,7 +454,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.0 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 1.1 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

@@ -66,29 +66,26 @@ struct DetailView: View {
                         sectionTitle("帖子图片")
                         ForEach(detail.images.prefix(4), id: \.self) { img in
                             if let url = URL(string: img) {
-                                AsyncImage(url: url) { phase in
-                                    switch phase {
-                                    case .success(let image):
-                                        image.resizable().scaledToFit()
-                                    case .failure:
-                                        Text("图片加载失败")
-                                            .font(.footnote)
-                                            .foregroundColor(.secondary)
-                                    default:
-                                        ProgressView()
-                                    }
-                                }
-                                .cornerRadius(8)
+                                PostImageView(url: url)
                             }
                         }
                         Button {
                             Task { await runOCR(images: Array(detail.images.prefix(2))) }
                         } label: {
-                            HStack {
-                                if ocrLoading { ProgressView() }
+                            HStack(spacing: 7) {
+                                if ocrLoading { ProgressView().tint(.white) }
+                                else { Image(systemName: "sparkles").font(.system(size: 14, weight: .bold)) }
                                 Text(ocrLoading ? "AI认图中…" : "AI认图（读图片里的字）")
+                                    .font(.subheadline.bold())
                             }
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                            .shadow(color: WoolTheme.pink.opacity(0.35), radius: 9, y: 4)
+                            .opacity(ocrLoading ? 0.75 : 1)
                         }
+                        .buttonStyle(PressableStyle())
                         .disabled(ocrLoading)
                         if let ocrText {
                             Text(ocrText)
@@ -126,7 +123,12 @@ struct DetailView: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.headline)
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(WoolTheme.gradient)
+                .frame(width: 4, height: 17)
+            Text(text).font(.headline)
+        }
     }
 
     private func linkRow(title: String?, url: String) -> some View {
@@ -139,20 +141,37 @@ struct DetailView: View {
                 .foregroundColor(.blue)
                 .lineLimit(2)
                 .textSelection(.enabled)
-            HStack(spacing: 16) {
-                Button("复制") {
+            HStack(spacing: 10) {
+                Button {
                     UIPasteboard.general.string = url
                     copied = "已复制"
                     Task {
                         try? await Task.sleep(nanoseconds: 1_500_000_000)
                         copied = nil
                     }
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc.fill")
+                        .font(.footnote.bold())
+                        .foregroundStyle(WoolTheme.gradient)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(WoolTheme.orange.opacity(0.12)))
+                        .overlay(Capsule().stroke(WoolTheme.orange.opacity(0.22), lineWidth: 1))
                 }
+                .buttonStyle(PressableStyle())
                 if let u = URL(string: url), u.scheme == "http" || u.scheme == "https" {
-                    Link("打开", destination: u)
+                    Link(destination: u) {
+                        Label("打开", systemImage: "arrow.up.right")
+                            .font(.footnote.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                            .shadow(color: WoolTheme.pink.opacity(0.3), radius: 7, y: 3)
+                    }
+                    .buttonStyle(PressableStyle())
                 }
             }
-            .font(.footnote)
         }
     }
 
@@ -337,5 +356,46 @@ enum QRDecoder {
             }
         }
         return found
+    }
+}
+
+
+/// 帖子图片：限宽限高按比例，小图不放大，小图标直接不显示
+struct PostImageView: View {
+    let url: URL
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                if image.size.width >= 20 && image.size.height >= 20 {
+                    let scale = min(1, 320 / max(image.size.height, 1),
+                                    (UIScreen.main.bounds.width - 64) / max(image.size.width, 1))
+                    Image(uiImage: image)
+                        .resizable()
+                        .frame(width: image.size.width * scale,
+                               height: image.size.height * scale)
+                        .cornerRadius(10)
+                        .frame(maxWidth: .infinity)
+                }
+            } else if failed {
+                Text("图片加载失败")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            } else {
+                ProgressView().frame(maxWidth: .infinity)
+            }
+        }
+        .task {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let img = UIImage(data: data) {
+                image = img
+            } else {
+                failed = true
+            }
+        }
     }
 }
