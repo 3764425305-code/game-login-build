@@ -238,7 +238,7 @@ struct DetailView: View {
                     if !actLinks.isEmpty {
                         sectionTitle("活动链接（点复制）")
                         ForEach(actLinks, id: \.self) { link in
-                            linkRow(title: nil, url: link)
+                            linkRow(title: link.hasPrefix("#小程序") ? "小程序" : nil, url: link)
                         }
                     }
                     sectionTitle("评论重点")
@@ -252,7 +252,7 @@ struct DetailView: View {
                             if k.category == "入口链接" {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text("\(k.author) 发的入口：").font(.subheadline.bold())
-                                    linkRow(title: nil, url: k.text)
+                                    linkRow(title: k.text.hasPrefix("#小程序") ? "小程序" : nil, url: k.text)
                                 }
                             } else {
                                 HStack(alignment: .top, spacing: 8) {
@@ -368,7 +368,7 @@ struct DetailView: View {
             HStack(spacing: 10) {
                 Button {
                     UIPasteboard.general.string = url
-                    copied = "已复制"
+                    copied = url.hasPrefix("#小程序") ? "已复制，粘贴到微信打开" : "已复制"
                     Task {
                         try? await Task.sleep(nanoseconds: 1_500_000_000)
                         copied = nil
@@ -541,10 +541,15 @@ enum ThreadParser {
         return true
     }
 
-    /// 从纯文本提取链接：完整 https://…（含短信里贴的）+ 裸域名入口（如 hccb.cn/26n）
+    /// 从纯文本提取链接：小程序口令 + 完整 https://…（含短信里贴的）+ 裸域名入口（如 hccb.cn/26n）
     static func textLinks(_ text: String) -> [String] {
         var out: [String] = []
         var rest = text
+        // 小程序口令 #小程序://名称/代码，完整保留，复制后粘贴到微信打开
+        for m in extract(pattern: "(#小程序[:：]//[^/\\s，。；、）】]{1,30}/[A-Za-z0-9_-]+)", in: text) {
+            out.append(m.replacingOccurrences(of: "#小程序：//", with: "#小程序://"))
+            rest = rest.replacingOccurrences(of: m, with: " ")
+        }
         for u in extract(pattern: "(https?://[A-Za-z0-9\\-._~:/?#@!$&()*+,;=%]+)", in: text) {
             let clean = u.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\u{3002}\u{ff0c}"))
             if isActivityLink(clean) { out.append(clean) }
