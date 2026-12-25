@@ -3260,29 +3260,39 @@ struct HomeHeaderView: View {
     }
 }
 
-// 首页账号行：直接用系统 NavigationLink，点一下就进详情。
-// 不能用 DragGesture 守卫——它挂在列表行上会抢滚动，首页直接滑不动（真机已验）。
-struct HomeAccountNavigationRow<Destination: View, Label: View>: View {
-    private let destination: () -> Destination
+// 列表整行点击进详情（首页/最近/搜索共用，2026-12-26 用户点头）：
+// 整行是 Button，只负责把选中项置上，跳转由列表层单个
+// navigationDestination(isPresented:) 推（羊毛 App 同款修法，
+// 每行挂一个 destination 会互相冲突）。滑动缩放动画只套行内容，
+// 不套点击层——之前缩放套在 NavigationLink 外面，整列点不进、
+// 滑一下才行（真机已验）。箭头自己画一个，Button 不带系统箭头。
+struct TapNavigationRow<Label: View>: View {
+    var scrollIndex: Int = 0
+    private let action: () -> Void
     private let label: () -> Label
 
-    init(@ViewBuilder destination: @escaping () -> Destination,
+    init(scrollIndex: Int = 0,
+         action: @escaping () -> Void,
          @ViewBuilder label: @escaping () -> Label) {
-        self.destination = destination
+        self.scrollIndex = scrollIndex
+        self.action = action
         self.label = label
     }
 
     var body: some View {
-        // 直接用系统 NavigationLink：点一下就进详情。
-        // 之前 Button + 隐藏 NavigationLink(isActive) 在真机上点按被吃掉，
-        // 只能滑动和长按，进不了详情。
-        NavigationLink {
-            destination()
+        Button {
+            action()
         } label: {
-            // 不再自己画箭头：系统 NavigationLink 本来就带一个，
-            // 自己再加就变成两个 > >（真机已验）
-            label()
-                .contentShape(Rectangle())
+            HStack(spacing: Tokens.spaceS) {
+                label()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.secondary.opacity(0.6))
+            }
+            // 缩放只套内容：点击框是整行 Button，不跟缩放走
+            .modifier(HomeRowScrollEffect(index: scrollIndex))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -3445,6 +3455,9 @@ struct ContentView: View {
     @State private var avatarMessage: String?
     // 首页右上角小铃铛：点开看信用分变化通知列表
     @State private var showCreditNotices = false
+    // 整行点击选中项：点行只置选中，列表层 navigationDestination 推详情
+    @State private var selectedAccountID: UUID?
+    @State private var selectedGameName: String?
 
     private var query: String {
         search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3525,17 +3538,17 @@ struct ContentView: View {
         withAutoSync(withCommonSheets(
             TabView(selection: nativeTabSelection) {
                 Tab("首页", systemImage: "house.fill", value: BottomTab.home) {
-                    NavigationView {
+                    // NavigationStack：整行 Button 的 navigationDestination
+                    // 要它才推得动页（旧 NavigationView 不认）
+                    NavigationStack {
                         pageModifiers(homeContent, title: "游戏记录", showBell: true)
                     }
-                    .navigationViewStyle(.stack)
                 }
 
                 Tab("最近", systemImage: "clock.fill", value: BottomTab.recent) {
-                    NavigationView {
+                    NavigationStack {
                         pageModifiers(recentContent, title: "最近在玩", showBell: false)
                     }
-                    .navigationViewStyle(.stack)
                 }
 
                 Tab("我的", systemImage: "person.fill", value: BottomTab.my) {
@@ -3630,7 +3643,8 @@ struct ContentView: View {
 
     private var legacyBody: some View {
         withAutoSync(withCommonSheets(
-            NavigationView {
+            // NavigationStack 同原生页：navigationDestination 要它推页
+            NavigationStack {
                 pageModifiers(
                     Group {
                         if selectedTab == .home {
@@ -3670,7 +3684,6 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationViewStyle(.stack)
         ))
     }
 
@@ -3697,13 +3710,12 @@ struct ContentView: View {
                 let now = Date()
                 ForEach(Array(sortedAccounts.enumerated()),
                         id: \.element.id) { index, account in
-                    // 防右滑误触打开账号：横滑松手不进，轻点才进
-                    HomeAccountNavigationRow {
-                        AccountDetailView(accountID: account.id, avatarNamespace: avatarNamespace)
+                    // 整行 Button 进详情，缩放只套内容（见 TapNavigationRow）
+                    TapNavigationRow(scrollIndex: index) {
+                        selectedAccountID = account.id
                     } label: {
                         accountRow(account, counts: account.warnCounts(now: now))
                     }
-                    .modifier(HomeRowScrollEffect(index: index))
                     // iOS 16（Xs Max）insetGrouped 行内左边距比新系统小，
                     // 头像左边会被卡片裁掉一点；定死左边距两边一致
                     .listRowInsets(EdgeInsets(top: 0, leading: 20,
@@ -3760,6 +3772,14 @@ struct ContentView: View {
                 ListBottomSpacer()
             }
             .cardList()
+            .navigationDestination(isPresented: Binding(
+                get: { selectedAccountID != nil },
+                set: { if !$0 { selectedAccountID = nil } })) {
+                if let selectedAccountID {
+                    AccountDetailView(accountID: selectedAccountID,
+                                      avatarNamespace: avatarNamespace)
+                }
+            }
             // 顶部让出搜索区的 68，列表本身满高；
             // 上滑时内容从搜索区底下穿过去，收缩不改变滚动位置
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -4033,13 +4053,12 @@ struct ContentView: View {
                 Section {
                     ForEach(Array(cachedGroups.enumerated()),
                             id: \.element.id) { index, group in
-                        NavigationLink {
-                            GameSearchDetailView(gameName: group.name)
+                        TapNavigationRow(scrollIndex: index) {
+                            selectedGameName = group.name
                         } label: {
                             gameGroupRow(group)
                         }
                         .listRowScrollIn(index: index)
-                        .modifier(HomeRowScrollEffect(index: index))
                         .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     }
                     ListBottomSpacer()
@@ -4051,6 +4070,13 @@ struct ContentView: View {
                 }
             }
             .cardList()
+            .navigationDestination(isPresented: Binding(
+                get: { selectedGameName != nil },
+                set: { if !$0 { selectedGameName = nil } })) {
+                if let selectedGameName {
+                    GameSearchDetailView(gameName: selectedGameName)
+                }
+            }
         }
     }
 
@@ -4692,6 +4718,7 @@ struct GameSearchDetailView: View {
     @Environment(\.colorScheme) var colorScheme
     var gameName: String
     @State private var results: [(account: WeChatAccount, game: GameItem)] = []
+    @State private var selectedAccountID: UUID?
     @State private var accountCount = 0
     @State private var qualifiedCount = 0
 
@@ -4733,13 +4760,12 @@ struct GameSearchDetailView: View {
                     Section {
                         ForEach(Array(results.enumerated()),
                                 id: \.element.game.id) { index, result in
-                            NavigationLink {
-                                AccountDetailView(accountID: result.account.id)
+                            TapNavigationRow(scrollIndex: index) {
+                                selectedAccountID = result.account.id
                             } label: {
                                 resultRow(account: result.account, game: result.game)
                             }
                             .listRowScrollIn(index: index)
-                            .modifier(HomeRowScrollEffect(index: index))
                             .listRowBackground(Tokens.warnBackground(level: result.game.level,
                                                                      dark: colorScheme == .dark))
                         }
@@ -4752,6 +4778,13 @@ struct GameSearchDetailView: View {
                     }
                 }
                 .cardList()
+                .navigationDestination(isPresented: Binding(
+                    get: { selectedAccountID != nil },
+                    set: { if !$0 { selectedAccountID = nil } })) {
+                    if let selectedAccountID {
+                        AccountDetailView(accountID: selectedAccountID)
+                    }
+                }
             }
         }
         .pageBackground()
@@ -5004,6 +5037,7 @@ struct RecentGamesView: View {
     }
 
     @State private var entries: [Entry] = []
+    @State private var selectedAccountID: UUID?
 
     var body: some View {
         Group {
@@ -5020,8 +5054,8 @@ struct RecentGamesView: View {
                 List {
                     ForEach(Array(entries.enumerated()),
                             id: \.element.id) { index, entry in
-                        NavigationLink {
-                            AccountDetailView(accountID: entry.accountID)
+                        TapNavigationRow(scrollIndex: index) {
+                            selectedAccountID = entry.accountID
                         } label: {
                             HStack(spacing: Tokens.spaceM) {
                                 GameIconView(name: entry.gameName,
@@ -5049,15 +5083,20 @@ struct RecentGamesView: View {
                             }
                             .frame(minHeight: 60)
                         }
-                        .buttonStyle(PressSpringButtonStyle(scale: 0.985))
                         .listRowScrollIn(index: index)
-                        .modifier(HomeRowScrollEffect(index: index))
                         .listRowBackground(
                             Tokens.cardBackground(dark: colorScheme == .dark))
                     }
                     ListBottomSpacer()
                 }
                 .cardList()
+                .navigationDestination(isPresented: Binding(
+                    get: { selectedAccountID != nil },
+                    set: { if !$0 { selectedAccountID = nil } })) {
+                    if let selectedAccountID {
+                        AccountDetailView(accountID: selectedAccountID)
+                    }
+                }
             }
         }
         .onAppear { rebuild() }
