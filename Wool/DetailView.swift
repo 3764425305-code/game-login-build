@@ -13,18 +13,32 @@ struct ThreadDetail: Codable {
 }
 
 /// 详情持久保存：正文/评论重点/链接/图片地址存本地文件，关 App 重开还在，断网能看。
-/// 上限 200 条，总量超约 8MB 清最旧一半；旧版 UserDefaults 缓存自动迁移。
+/// 磁盘上限 200 条一条一文件，内存只留最近 12 条；旧版缓存自动迁移。
 enum DetailCache {
     struct Entry: Codable { let at: Double; let detail: ThreadDetail }
     static let maxEntries = 200
+    /// 内存只留最近 12 条详情（旧版 200 条全量常驻，是后台被杀大户）；磁盘仍存 200 条
+    private static let maxMemEntries = 12
     private static let lock = NSLock()
-    private static var mem: [String: Entry]?
+    private static var mem: [String: Entry] = [:]
+    private static var memOrder: [String] = []
+    private static var prefetchTask: Task<Void, Never>?
+    private static var migrated = false
 
-    private static func loadAll() -> [String: Entry] {
-        lock.lock(); defer { lock.unlock() }
-        if let mem { return mem }
+    private static var dir: URL {
+        let d = WoolStorage.dir.appendingPathComponent("details", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    private static func file(_ tid: String) -> URL {
+        let safe = tid.filter { $0.isNumber || $0.isLetter || $0 == "-" || $0 == "_" }
+        return dir.appendingPathComponent("\(safe).json")
+    }
+    /// 旧版单文件 details.json / UserDefaults 一次性迁移成一条一文件，迁移完删旧文件
+    private static func migrateIfNeeded() {
+        lock.lock(); let done = migrated; migrated = true; lock.unlock()
+        guard !done else { return }
         var all = WoolStorage.load([String: Entry].self, "details.json") ?? [:]
-        // 迁移旧版 UserDefaults detail_* 缓存
         if all.isEmpty {
             for (k, v) in UserDefaults.standard.dictionaryRepresentation()
             where k.hasPrefix("detail_") {
@@ -33,54 +47,86 @@ enum DetailCache {
                     all[String(k.dropFirst(7))] = e
                 }
             }
-            if !all.isEmpty { WoolStorage.save(all, "details.json") }
         }
-        mem = all
-        return all
+        if !all.isEmpty {
+            for (tid, e) in all {
+                if let data = try? JSONEncoder().encode(e) {
+                    try? data.write(to: file(tid), options: .atomic)
+                }
+            }
+            try? FileManager.default.removeItem(at: WoolStorage.file("details.json"))
+        }
     }
-
-    static func cached(_ tid: String) -> ThreadDetail? { loadAll()[tid]?.detail }
+    private static func memPut(_ tid: String, _ e: Entry) {
+        lock.lock(); defer { lock.unlock() }
+        mem[tid] = e
+        memOrder.removeAll { $0 == tid }
+        memOrder.append(tid)
+        while memOrder.count > maxMemEntries {
+            mem.removeValue(forKey: memOrder.removeFirst())
+        }
+    }
+    static func cached(_ tid: String) -> ThreadDetail? {
+        migrateIfNeeded()
+        lock.lock(); let hit = mem[tid]; lock.unlock()
+        if let hit { memPut(tid, hit); return hit.detail }
+        guard let data = try? Data(contentsOf: file(tid)),
+              let e = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
+        memPut(tid, e)
+        return e.detail
+    }
     static func isFresh(_ tid: String) -> Bool {
-        guard let e = loadAll()[tid] else { return false }
-        return Date().timeIntervalSince1970 - e.at < 1800
+        migrateIfNeeded()
+        lock.lock(); let hit = mem[tid]; lock.unlock()
+        if let hit { return Date().timeIntervalSince1970 - hit.at < 1800 }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: file(tid).path)
+        guard let mtime = attrs?[.modificationDate] as? Date else { return false }
+        return Date().timeIntervalSince(mtime) < 1800
     }
     static func store(_ tid: String, _ detail: ThreadDetail) {
-        lock.lock()
-        var all = mem ?? [:]
-        all[tid] = Entry(at: Date().timeIntervalSince1970, detail: detail)
-        // 上限 200 条，超了删最旧
-        if all.count > maxEntries {
-            let sorted = all.sorted { $0.value.at < $1.value.at }
-            for (k, _) in sorted.prefix(all.count - maxEntries) { all.removeValue(forKey: k) }
+        migrateIfNeeded()
+        let e = Entry(at: Date().timeIntervalSince1970, detail: detail)
+        memPut(tid, e)
+        if let data = try? JSONEncoder().encode(e) {
+            let url = file(tid)
+            DispatchQueue.global(qos: .utility).async {
+                try? data.write(to: url, options: .atomic)
+                pruneDisk()
+            }
         }
-        mem = all
-        lock.unlock()
-        WoolStorage.save(all, "details.json")
         if let author = detail.author {
             UserDefaults.standard.set(author, forKey: "author_\(tid)")
         }
-        // 总量超约 8MB，清最旧一半详情
-        if WoolStorage.usageBytes() > WoolStorage.maxBytes {
-            lock.lock()
-            var cur = mem ?? [:]
-            let sorted = cur.sorted { $0.value.at < $1.value.at }
-            for (k, _) in sorted.prefix(cur.count / 2) { cur.removeValue(forKey: k) }
-            mem = cur
-            lock.unlock()
-            WoolStorage.save(cur, "details.json")
+    }
+    /// 磁盘上限 200 条，超了删最旧（按文件时间，不读内容）
+    private static func pruneDisk() {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+              files.count > maxEntries else { return }
+        let sorted = files.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a < b
         }
+        for f in sorted.prefix(files.count - maxEntries) { try? fm.removeItem(at: f) }
     }
     static func clearOlderThan(days: Int, fav: Set<String>) {
-        let cutoff = Date().timeIntervalSince1970 - Double(days) * 86400
-        lock.lock()
-        var all = mem ?? [:]
-        all = all.filter { fav.contains($0.key) || $0.value.at >= cutoff }
-        mem = all
-        lock.unlock()
-        WoolStorage.save(all, "details.json")
+        migrateIfNeeded()
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
+        let fm = FileManager.default
+        for f in (try? fm.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            let tid = f.deletingPathExtension().lastPathComponent
+            if fav.contains(tid) { continue }
+            let mtime = (try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mtime < cutoff { try? fm.removeItem(at: f) }
+        }
+        lock.lock(); mem = [:]; memOrder = []; lock.unlock()
     }
     static func clearAll() {
-        lock.lock(); mem = [:]; lock.unlock()
+        lock.lock(); mem = [:]; memOrder = []; lock.unlock()
+        try? FileManager.default.removeItem(at: dir)
         try? FileManager.default.removeItem(at: WoolStorage.file("details.json"))
         try? FileManager.default.removeItem(at: WoolStorage.file("items.json"))
         try? FileManager.default.removeItem(at: WoolStorage.file("marks.json"))
@@ -88,6 +134,11 @@ enum DetailCache {
         where k.hasPrefix("detail_") || k.hasPrefix("author_") || k == "cachedItems" || k == "seenTids" {
             UserDefaults.standard.removeObject(forKey: k)
         }
+    }
+    /// 切后台释放：内存详情清空、预取取消（磁盘保存不受影响）
+    static func releaseMemory() {
+        lock.lock(); mem = [:]; memOrder = []; lock.unlock()
+        prefetchTask?.cancel(); prefetchTask = nil
     }
     static func fetch(_ tid: String) async -> ThreadDetail? {
         var fallback = URLComponents(string: "https://api.allorigins.win/raw")!
@@ -97,13 +148,14 @@ enum DetailCache {
             "https://app.kiko.loc.cc:8443/kanong/xyk-\(tid)-1.htm",
             fallback.url!.absoluteString
         ]
-        for (i, u) in urls.enumerated() {
+        for u in urls {
+            if Task.isCancelled { return nil }
             guard let url = URL(string: u) else { continue }
             var req = URLRequest(url: url)
-            req.timeoutInterval = i == 0 ? 8 : 8
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
+            req.timeoutInterval = 8
+            if let (data, resp) = try? await WoolNet.session.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
-               data.count > 200,
+               data.count > 200, data.count < 2 * 1024 * 1024,
                let html = String(data: data, encoding: .utf8) {
                 let parsed = ThreadParser.parse(html: html)
                 store(tid, parsed)
@@ -112,10 +164,13 @@ enum DetailCache {
         }
         return nil
     }
-    /// 列表预取前几条（顺序拉，不抢列表；已新鲜的跳过）
+    /// 列表预取前 3 条（顺序拉；新一轮取消旧一轮，切后台取消）
     static func prefetch(_ tids: [String]) {
-        Task.detached(priority: .utility) {
-            for tid in tids.prefix(5) where !isFresh(tid) {
+        prefetchTask?.cancel()
+        let first = Array(tids.prefix(3))
+        prefetchTask = Task.detached(priority: .utility) {
+            for tid in first where !isFresh(tid) {
+                if Task.isCancelled { return }
                 _ = await fetch(tid)
             }
         }
@@ -385,7 +440,7 @@ struct DetailView: View {
         req.timeoutInterval = 35
         req.httpBody = try? JSONSerialization.data(withJSONObject: ["images": images])
         do {
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await WoolNet.session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let results = obj["results"] as? [[String: Any]] else {
@@ -404,6 +459,16 @@ struct DetailView: View {
 }
 
 enum ThreadParser {
+    private static var regexCache: [String: NSRegularExpression] = [:]
+    private static let regexLock = NSLock()
+    private static func cachedRegex(_ pattern: String) -> NSRegularExpression? {
+        regexLock.lock(); defer { regexLock.unlock() }
+        if let hit = regexCache[pattern] { return hit }
+        guard let r = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        if regexCache.count > 40 { regexCache.removeAll() }
+        regexCache[pattern] = r
+        return r
+    }
     static func parse(html raw: String) -> ThreadDetail {
         var detail = ThreadDetail()
         var html = raw
@@ -497,11 +562,9 @@ enum ThreadParser {
     private static func extractBlocks(_ html: String) -> [String] {
         let ns = html as NSString
         var out: [String] = []
-        guard let openRegex = try? NSRegularExpression(
-            pattern: "<div\\b[^>]*class\\s*=\\s*[\"''][^\"'']*comiis_messages[^\"'']*[\"''][^>]*>",
-            options: [.caseInsensitive]),
-              let tagRegex = try? NSRegularExpression(
-                pattern: "<div\\b[^>]*>|</div>", options: [.caseInsensitive]) else { return out }
+        guard let openRegex = cachedRegex(
+            "<div\\b[^>]*class\\s*=\\s*[\"''][^\"'']*comiis_messages[^\"'']*[\"''][^>]*>"),
+              let tagRegex = cachedRegex("<div\\b[^>]*>|</div>") else { return out }
         for open in openRegex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             let start = open.range.location + open.range.length
             var depth = 1
@@ -513,9 +576,8 @@ enum ThreadParser {
             out.append(ns.substring(with: NSRange(location: start, length: end - start)))
         }
         if out.isEmpty,
-           let tfRegex = try? NSRegularExpression(
-            pattern: "<td\\b[^>]*class\\s*=\\s*[\"''][^\"'']*\\bt_f\\b[^\"'']*[\"''][^>]*>([\\s\\S]*?)</td>",
-            options: [.caseInsensitive]),
+           let tfRegex = cachedRegex(
+            "<td\\b[^>]*class\\s*=\\s*[\"''][^\"'']*\\bt_f\\b[^\"'']*[\"''][^>]*>([\\s\\S]*?)</td>"),
            let m = tfRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
            m.numberOfRanges > 1 {
             out.append(ns.substring(with: m.range(at: 1)))
@@ -524,7 +586,7 @@ enum ThreadParser {
     }
 
     private static func extract(pattern: String, in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        guard let regex = cachedRegex(pattern) else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         return regex.matches(in: text, range: range).compactMap { m in
             guard m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) else { return nil }
@@ -561,8 +623,8 @@ enum QRDecoder {
             guard let url = URL(string: s) else { continue }
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
-            guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let image = ImageDownsample.decode(data, maxPixel: 1200),
+            guard let (data, _) = try? await WoolNet.session.data(for: req),
+                  let image = ImageDownsample.decode(data, maxPixel: 900),
                   let cg = image.cgImage else { continue }
             let results = await Task.detached(priority: .utility) { () -> [String] in
                 let request = VNDetectBarcodesRequest()
@@ -601,6 +663,8 @@ struct PostImageView: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var showFull = false
+    @State private var reloadToken = 0
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -627,14 +691,22 @@ struct PostImageView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .task {
+        .task(id: reloadToken) {
+            guard image == nil else { return }
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
-            if let (data, _) = try? await URLSession.shared.data(for: req),
-               let img = ImageDownsample.decode(data, maxPixel: 800) {
+            if let (data, _) = try? await WoolNet.session.data(for: req),
+               let img = ImageDownsample.decode(data, maxPixel: 600) {
                 image = img
-            } else {
+            } else if !Task.isCancelled {
                 failed = true
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                image = nil  // 切后台释放图片内存，回前台自动重拉
+            } else if phase == .active && image == nil && !failed {
+                reloadToken += 1
             }
         }
     }
@@ -652,6 +724,7 @@ struct FullImageView: View {
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
     @State private var saveMsg: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -712,14 +785,17 @@ struct FullImageView: View {
         }
         .task { await loadFull() }
         .onDisappear { full = nil }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background { full = nil }
+        }
     }
 
-    // 进大图才加载高清（上限2048），退出释放
+    // 进大图才加载高清（上限1600），退出/切后台释放
     private func loadFull() async {
         var req = URLRequest(url: url)
         req.timeoutInterval = 15
-        if let (data, _) = try? await URLSession.shared.data(for: req) {
-            full = ImageDownsample.decode(data, maxPixel: 2048)
+        if let (data, _) = try? await WoolNet.session.data(for: req) {
+            full = ImageDownsample.decode(data, maxPixel: 1600)
         }
     }
 

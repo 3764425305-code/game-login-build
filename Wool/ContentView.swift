@@ -44,6 +44,19 @@ enum WoolDate {
 
 private struct PushedResponse: Codable { let items: [WoolItem] }
 
+/// 轻量网络：小内存缓存、不落盘，避免 URLSession.shared 默认缓存常驻吃内存（容器防被杀）
+enum WoolNet {
+    static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.urlCache = URLCache(memoryCapacity: 2 * 1024 * 1024, diskCapacity: 0)
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: cfg)
+    }()
+    static func releaseMemory() {
+        session.configuration.urlCache?.removeAllCachedResponses()
+    }
+}
+
 /// 本地持久保存：列表/已看/收藏存文件，关 App 重开还在，断网能看。
 /// 上限：列表最近 600 条；详情见 DetailCache（200 条）；总量超约 8MB 自动清最旧。
 enum WoolStorage {
@@ -69,8 +82,12 @@ enum WoolStorage {
     }
     static func usageBytes() -> Int {
         let fm = FileManager.default
-        let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total = 0
+        for case let f as URL in en {
+            total += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        }
+        return total
     }
     struct Marks: Codable { var read: [String] = []; var fav: [String] = [] }
     static func loadMarks() -> Marks { load(Marks.self, "marks.json") ?? Marks() }
@@ -128,7 +145,8 @@ final class WoolStore: ObservableObject {
 
     private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String]) {
         var hl: [String: WoolHighlight] = [:]; var tt: [String: String] = [:]; var au: [String: String] = [:]
-        for it in list {
+        // 只预计算前200行，其余行滚动到时现算（Highlight有小缓存），600条不全量常驻三份字典
+        for it in list.prefix(200) {
             hl[it.tid] = HighlightExtractor.extract(title: it.title)
             tt[it.tid] = WoolDate.text(it.date)
             if let a = UserDefaults.standard.string(forKey: "author_\(it.tid)") { au[it.tid] = a }
@@ -157,16 +175,25 @@ final class WoolStore: ObservableObject {
     }
 
     private var lastRefreshAt: Date?
-    func refresh(notifyEnabled: Bool, force: Bool = false) async {
+    private var toastTask: Task<Void, Never>?
+    /// 切后台主动释放：详情内存缓存/重点缓存/网络缓存/预取/提示定时全停，列表数据留着（小）
+    func releaseMemory() {
+        DetailCache.releaseMemory()
+        HighlightExtractor.clearCache()
+        WoolNet.releaseMemory()
+        toastTask?.cancel(); toastTask = nil
+        toastText = nil
+    }
+    func refresh(notifyEnabled: Bool, force: Bool = false, minInterval: TimeInterval = 60) async {
         if loading { return }
-        if !force, let last = lastRefreshAt, Date().timeIntervalSince(last) < 20, !items.isEmpty { return }
+        if !force, let last = lastRefreshAt, Date().timeIntervalSince(last) < minInterval, !items.isEmpty { return }
         loading = true
         defer { loading = false }
         do {
             var req = URLRequest(url: listURL)
             req.timeoutInterval = 20
             req.cachePolicy = .reloadIgnoringLocalCacheData
-            let (data, resp) = try await URLSession.shared.data(for: req)
+            let (data, resp) = try await WoolNet.session.data(for: req)
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200 else {
                 throw URLError(.badServerResponse)
             }
@@ -219,7 +246,8 @@ final class WoolStore: ObservableObject {
     private func scheduleToastClear() {
         toastToken += 1
         let token = toastToken
-        Task { @MainActor in
+        toastTask?.cancel()
+        toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             if toastToken == token { toastText = nil }
         }
@@ -435,8 +463,12 @@ struct ContentView: View {
             }
             .task { await store.refresh(notifyEnabled: notifyEnabled) }
             .onChange(of: scenePhase) { phase in
-                if phase == .active {
-                    Task { await store.refresh(notifyEnabled: notifyEnabled) }
+                if phase == .background {
+                    // 切后台立刻释放大户内存，回来才不容易被系统终止
+                    store.releaseMemory()
+                } else if phase == .active {
+                    // 回前台轻量恢复：5分钟内不重拉全量，手动刷新不受影响
+                    Task { await store.refresh(notifyEnabled: notifyEnabled, minInterval: 300) }
                 }
             }
         }
@@ -518,7 +550,7 @@ struct ContentView: View {
     }
 
     private func row(_ item: WoolItem) -> some View {
-        let hl = store.highlights[item.tid] ?? WoolHighlight(platform: nil, amount: nil, type: nil, cleanTitle: item.title)
+        let hl = store.highlights[item.tid] ?? HighlightExtractor.extract(title: item.title)
         return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 if hl.hasAny || store.newTids.contains(item.tid) {
@@ -554,7 +586,7 @@ struct ContentView: View {
                     }
                     HStack(spacing: 3) {
                         Image(systemName: "clock").font(.system(size: 11))
-                        Text(store.timeTexts[item.tid] ?? "")
+                        Text(store.timeTexts[item.tid] ?? WoolDate.text(item.date))
                     }
                     if store.favTids.contains(item.tid) { tag("已收藏", icon: "star.fill", WoolTheme.orange) }
                     if store.readTids.contains(item.tid) { tag("已看", icon: "eye", .secondary) }
@@ -639,7 +671,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.6 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 1.8 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

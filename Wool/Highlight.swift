@@ -18,6 +18,20 @@ struct CommentKey: Identifiable, Codable {
 
 enum HighlightExtractor {
     private static var cache: [String: WoolHighlight] = [:]
+    private static var regexCache: [String: NSRegularExpression] = [:]
+    private static let lock = NSLock()
+    /// 切后台释放重点缓存（回前台现算，不影响功能）
+    static func clearCache() {
+        lock.lock(); cache.removeAll(); regexCache.removeAll(); lock.unlock()
+    }
+    private static func regex(_ pattern: String) -> NSRegularExpression? {
+        lock.lock(); defer { lock.unlock() }
+        if let hit = regexCache[pattern] { return hit }
+        guard let r = try? NSRegularExpression(pattern: pattern) else { return nil }
+        if regexCache.count > 80 { regexCache.removeAll() }
+        regexCache[pattern] = r
+        return r
+    }
 
     private static let platforms: [(String, String)] = [
         ("中国银行", "中行"), ("农业银行", "农行"), ("工商银行", "工行"), ("建设银行", "建行"),
@@ -48,14 +62,17 @@ enum HighlightExtractor {
                                                "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
 
     static func extract(title: String) -> WoolHighlight {
-        if let hit = cache[title] { return hit }
+        lock.lock(); let hit = cache[title]; lock.unlock()
+        if let hit { return hit }
         let clean = cleanTitle(title)
         let h = WoolHighlight(platform: platform(in: clean),
                               amount: amount(in: clean),
                               type: type(in: clean),
                               cleanTitle: clean)
-        if cache.count > 600 { cache.removeAll() }
+        lock.lock()
+        if cache.count > 200 { cache.removeAll() }
         cache[title] = h
+        lock.unlock()
         return h
     }
 
@@ -206,11 +223,14 @@ enum HighlightExtractor {
     // MARK: - 正则工具
 
     private static func replace(_ s: String, _ pattern: String, _ template: String) -> String {
-        s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        // 正则只编译一次缓存复用，600条标题不再反复编译
+        guard let r = regex(pattern) else { return s }
+        return r.stringByReplacingMatches(
+            in: s, range: NSRange(s.startIndex..., in: s), withTemplate: template)
     }
 
     private static func groups(_ pattern: String, in s: String) -> [String]? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard let regex = regex(pattern) else { return nil }
         let ns = s as NSString
         guard let m = regex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else {
             return nil
