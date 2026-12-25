@@ -315,6 +315,8 @@ enum WoolFilter: String, CaseIterable {
 enum WoolTheme {
     static let orange = Color(red: 1.0, green: 0.54, blue: 0.0)
     static let pink = Color(red: 1.0, green: 0.18, blue: 0.47)
+    /// 金额粉 #FF5C9E（浅粉预览最后一个，用户选定）
+    static let amount = Color(red: 1.0, green: 0.361, blue: 0.620)
     static var gradient: LinearGradient {
         LinearGradient(colors: [orange, pink],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -612,7 +614,7 @@ struct ContentView: View {
                         if let amount = hl.amount {
                             Text(amount)
                                 .font(.system(size: 20, weight: .heavy, design: .rounded))
-                                .foregroundStyle(WoolTheme.gradient)
+                                .foregroundColor(WoolTheme.amount)
                         }
                         if let platform = hl.platform { tag(platform, icon: "building.2", WoolTheme.orange, big: true) }
                         if let type = hl.type { tag(type, icon: "ticket", WoolTheme.pink) }
@@ -722,7 +724,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.9 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.0 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

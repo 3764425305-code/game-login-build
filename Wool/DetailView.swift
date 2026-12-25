@@ -189,7 +189,7 @@ struct DetailView: View {
                         if let amount = hl.amount {
                             Text(amount)
                                 .font(.system(size: 28, weight: .heavy, design: .rounded))
-                                .foregroundStyle(WoolTheme.gradient)
+                                .foregroundColor(WoolTheme.amount)
                         }
                         if let platform = hl.platform { keyTag(platform, WoolTheme.orange, big: true) }
                         if let type = hl.type { keyTag(type, WoolTheme.pink) }
