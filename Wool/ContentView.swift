@@ -316,6 +316,7 @@ struct ContentView: View {
     @State private var filter: WoolFilter = .all
     @State private var search = ""
     @State private var showSettings = false
+    @State private var selected: WoolItem?
     @State private var confirmClear = false
     @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
@@ -377,19 +378,14 @@ struct ContentView: View {
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
                         ForEach(shown) { item in
-                            NavigationLink(value: item) {
+                            // 稳妥导航：整行按钮只设选中项，不在点击瞬间改任何列表状态
+                            // （旧版 simultaneousGesture 改已读触发列表重绘，会打断 push 转场、点不进去）
+                            Button {
+                                selected = item
+                            } label: {
                                 row(item)
                             }
-                            .simultaneousGesture(TapGesture().onEnded { store.markRead(item.tid) })
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button {
-                                    store.toggleFav(item.tid)
-                                } label: {
-                                    Label(store.favTids.contains(item.tid) ? "取消收藏" : "收藏",
-                                          systemImage: store.favTids.contains(item.tid) ? "star.slash" : "star")
-                                }
-                                .tint(WoolTheme.orange)
-                            }
+                            .buttonStyle(.plain)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                             .listRowBackground(Color.clear)
@@ -400,7 +396,6 @@ struct ContentView: View {
                             .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
-                    .transaction { $0.animation = nil }
                     .scrollContentBackground(.hidden)
                     .background(Color(.systemGroupedBackground))
                     .refreshable { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
@@ -408,8 +403,11 @@ struct ContentView: View {
             }
             .navigationTitle("羊毛监控")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: WoolItem.self) { item in
-                DetailView(item: item)
+            .navigationDestination(item: $selected) { item in
+                DetailView(item: item,
+                           isFav: store.favTids.contains(item.tid),
+                           onToggleFav: { store.toggleFav(item.tid) },
+                           onRead: { store.markRead(item.tid) })
             }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标题，比如农行")
             .toolbar {
@@ -519,7 +517,7 @@ struct ContentView: View {
                     }
                     .contentShape(Capsule())
                 }
-                .buttonStyle(PressableStyle())
+                .buttonStyle(.plain)
             }
         }
         .padding(4)
@@ -576,8 +574,13 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
             }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.secondary.opacity(0.6))
         }
         .padding(15)
+        .contentShape(Rectangle())
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .fill(Color(.secondarySystemGroupedBackground)))
@@ -651,7 +654,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.8 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.1 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

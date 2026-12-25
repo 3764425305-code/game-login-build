@@ -179,6 +179,10 @@ enum DetailCache {
 
 struct DetailView: View {
     let item: WoolItem
+    var isFav: Bool = false
+    var onToggleFav: () -> Void = {}
+    var onRead: () -> Void = {}
+    @State private var fav = false
     @State private var detail: ThreadDetail?
     @State private var loading = true
     @State private var loadFailed = false
@@ -321,6 +325,18 @@ struct DetailView: View {
         .background(Color(.systemGroupedBackground))
         .navigationTitle("羊毛详情")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    fav.toggle()
+                    onToggleFav()
+                } label: {
+                    Image(systemName: fav ? "star.fill" : "star")
+                        .foregroundColor(WoolTheme.orange)
+                }
+            }
+        }
+        .onAppear { fav = isFav }
         .overlay(alignment: .bottom) {
             if let copied {
                 Text(copied)
@@ -334,6 +350,11 @@ struct DetailView: View {
             }
         }
         .task { await load() }
+        .task {
+            // 转场完成后再标已读，避免点击瞬间改列表状态打断 push
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            onRead()
+        }
     }
 
     private func keyTag(_ text: String, _ color: Color) -> some View {
