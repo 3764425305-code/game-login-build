@@ -893,7 +893,7 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
 
     private func fetchPunishedThenDismiss() {
         let js = """
-        fetch('https://wx.gamesafe.qq.com/cgi/proxy/penaltysvr/punish_query?query_type=3&limit=10&user_id=' + encodeURIComponent('当前微信号') + '&appeal_type=3', {credentials:'include'})
+        (function(){var c={};document.cookie.split(';').forEach(function(p){var i=p.indexOf('=');if(i>0)c[p.slice(0,i).trim()]=p.slice(i+1).trim();});var uid=c.gs_id||c.openid||c.uid||c.user_id||'';return fetch('https://wx.gamesafe.qq.com/cgi/proxy/penaltysvr/punish_query?query_type=3&limit=10&user_id=' + encodeURIComponent(uid) + '&appeal_type=3', {credentials:'include'});})()
         .then(r => r.text()).then(t => t).catch(e => '')
         """
         var done = false

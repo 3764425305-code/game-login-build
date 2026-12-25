@@ -8799,7 +8799,7 @@ enum QQCreditFetcher {
         comps.queryItems = [
             URLQueryItem(name: "query_type", value: "3"),
             URLQueryItem(name: "limit", value: "10"),
-            URLQueryItem(name: "user_id", value: "当前微信号"),
+            URLQueryItem(name: "user_id", value: QQCreditWebSession.parseCookie(cookie)["gs_id"] ?? QQCreditWebSession.parseCookie(cookie)["openid"] ?? ""),
             URLQueryItem(name: "appeal_type", value: "3")
         ]
         guard let url = comps.url else { return ([], "地址错") }
