@@ -676,7 +676,7 @@ struct PostImageView: View {
     @State private var image: UIImage?
     @State private var failed = false
     @State private var showFull = false
-    @State private var started = false
+    @State private var reloadToken = 0
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -700,23 +700,12 @@ struct PostImageView: View {
                 Text("图片加载失败")
                     .font(.footnote)
                     .foregroundColor(.secondary)
-            } else if started {
-                ProgressView().frame(maxWidth: .infinity)
             } else {
-                // 默认不自动加载图片（省内存），点开才加载
-                Button { started = true } label: {
-                    Label("点开看图片", systemImage: "photo")
-                        .font(.subheadline.bold())
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 18).padding(.vertical, 10)
-                        .background(Capsule().fill(WoolTheme.gradient))
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
+                ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .task(id: started) {
-            guard started, image == nil else { return }
+        .task(id: reloadToken) {
+            guard image == nil else { return }
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
             if let (data, _) = try? await WoolNet.session.data(for: req),
@@ -728,8 +717,10 @@ struct PostImageView: View {
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
-                image = nil  // 切后台释放图片内存，回前台不自动重拉，点开再看
-                started = false
+                image = nil  // 切后台释放图片内存，回前台自动重拉显示
+            } else if phase == .active, image == nil {
+                failed = false
+                reloadToken += 1
             }
         }
     }
