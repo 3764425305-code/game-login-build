@@ -40,5 +40,7 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把帖子图片保存到你的相册</string>
 </dict>
 </plist>

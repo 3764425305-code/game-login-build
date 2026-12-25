@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Vision
+import ImageIO
 
 struct ThreadDetail: Codable {
     var text: String = ""
@@ -30,6 +31,21 @@ enum DetailCache {
         }
         if let author = detail.author {
             UserDefaults.standard.set(author, forKey: "author_\(tid)")
+        }
+        // 缓存上限50条，超了删最旧的，防无限涨
+        let keys = UserDefaults.standard.dictionaryRepresentation().keys
+            .filter { $0.hasPrefix("detail_") }
+        if keys.count > 50 {
+            let sorted = keys.sorted { a, b in
+                let da = UserDefaults.standard.data(forKey: a)
+                    .flatMap { try? JSONDecoder().decode(Entry.self, from: $0) }?.at ?? 0
+                let db = UserDefaults.standard.data(forKey: b)
+                    .flatMap { try? JSONDecoder().decode(Entry.self, from: $0) }?.at ?? 0
+                return da < db
+            }
+            for k in sorted.prefix(keys.count - 50) {
+                UserDefaults.standard.removeObject(forKey: k)
+            }
         }
     }
     static func fetch(_ tid: String) async -> ThreadDetail? {
@@ -468,7 +484,7 @@ enum QRDecoder {
             var req = URLRequest(url: url)
             req.timeoutInterval = 8
             guard let (data, _) = try? await URLSession.shared.data(for: req),
-                  let image = UIImage(data: data),
+                  let image = ImageDownsample.decode(data, maxPixel: 1200),
                   let cg = image.cgImage else { continue }
             let results = await Task.detached(priority: .utility) { () -> [String] in
                 let request = VNDetectBarcodesRequest()
@@ -486,11 +502,27 @@ enum QRDecoder {
 }
 
 
+/// 降采样解码：只解到需要的尺寸，不占原图内存（容器里防被系统杀）
+enum ImageDownsample {
+    static func decode(_ data: Data, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
 /// 帖子图片：限宽限高按比例，小图不放大，小图标直接不显示
 struct PostImageView: View {
     let url: URL
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var showFull = false
 
     var body: some View {
         Group {
@@ -504,6 +536,10 @@ struct PostImageView: View {
                                height: image.size.height * scale)
                         .cornerRadius(10)
                         .frame(maxWidth: .infinity)
+                        .onTapGesture { showFull = true }
+                        .fullScreenCover(isPresented: $showFull) {
+                            FullImageView(url: url, preview: image)
+                        }
                 }
             } else if failed {
                 Text("图片加载失败")
@@ -517,11 +553,117 @@ struct PostImageView: View {
             var req = URLRequest(url: url)
             req.timeoutInterval = 10
             if let (data, _) = try? await URLSession.shared.data(for: req),
-               let img = UIImage(data: data) {
+               let img = ImageDownsample.decode(data, maxPixel: 800) {
                 image = img
             } else {
                 failed = true
             }
         }
+    }
+}
+
+
+/// 全屏看大图：双指缩放、拖动、保存到相册
+struct FullImageView: View {
+    let url: URL
+    let preview: UIImage
+    @State private var full: UIImage?
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+    @State private var saveMsg: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            Image(uiImage: full ?? preview)
+                .resizable()
+                .scaledToFit()
+                .scaleEffect(scale)
+                .offset(offset)
+                .gesture(
+                    MagnificationGesture()
+                        .onChanged { v in scale = min(max(lastScale * v, 1), 6) }
+                        .onEnded { _ in lastScale = scale }
+                )
+                .simultaneousGesture(
+                    DragGesture()
+                        .onChanged { v in
+                            offset = CGSize(width: lastOffset.width + v.translation.width,
+                                            height: lastOffset.height + v.translation.height)
+                        }
+                        .onEnded { _ in lastOffset = offset }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation {
+                        scale = scale > 1 ? 1 : 2.5
+                        lastScale = scale
+                        offset = .zero; lastOffset = .zero
+                    }
+                }
+            VStack {
+                HStack {
+                    Button { full = nil; dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundColor(.white)
+                            .padding(12)
+                            .background(Circle().fill(Color.white.opacity(0.18)))
+                    }
+                    Spacer()
+                    Button { save() } label: {
+                        Label("保存到相册", systemImage: "square.and.arrow.down")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                    }
+                }
+                .padding()
+                Spacer()
+                if let saveMsg {
+                    Text(saveMsg)
+                        .font(.footnote).foregroundColor(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white.opacity(0.2)))
+                        .padding(.bottom, 30)
+                }
+            }
+        }
+        .task { await loadFull() }
+        .onDisappear { full = nil }
+    }
+
+    // 进大图才加载高清（上限2048），退出释放
+    private func loadFull() async {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15
+        if let (data, _) = try? await URLSession.shared.data(for: req) {
+            full = ImageDownsample.decode(data, maxPixel: 2048)
+        }
+    }
+
+    private func save() {
+        PhotoSaver.shared.save(full ?? preview) { ok in
+            saveMsg = ok ? "已保存到相册" : "保存失败，去设置里允许相册权限"
+        }
+    }
+}
+
+final class PhotoSaver: NSObject {
+    static let shared = PhotoSaver()
+    private var done: ((Bool) -> Void)?
+    func save(_ image: UIImage, completion: @escaping (Bool) -> Void) {
+        done = completion
+        UIImageWriteToSavedPhotosAlbum(image, self,
+            #selector(saved(_:didFinishSavingWithError:contextInfo:)), nil)
+    }
+    @objc private func saved(_ image: UIImage,
+                             didFinishSavingWithError error: Error?,
+                             contextInfo: UnsafeMutableRawPointer?) {
+        done?(error == nil)
+        done = nil
     }
 }
