@@ -61,6 +61,32 @@ enum HighlightExtractor {
     private static let cnNum: [String: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
                                                "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
 
+    // MARK: - 分类板块（银行/游戏）：标题关键词判定，真实300条验证银行约196/游戏约25
+    private static let bankKeywords = ["银行", "农商", "农信", "城商", "农行", "老农", "中行", "工行", "工商", "建行", "建设",
+        "招行", "招商", "交行", "交银", "宁波交通", "交通宁波", "浦发", "光大", "浙商", "邮储",
+        "邮政储蓄", "中信", "兴业", "民生", "华夏", "H夏", "广发", "广银", "众邦", "常熟",
+        "丰收互联", "娇娇", "徽商", "晋商", "齐鲁", "泰隆", "稠州", "信用卡", "储蓄卡",
+        "借记卡", "手机银行", "云闪付", "银闪付", "测额", "风险评估"]
+    private static let bankSoftKeywords = ["立减金", "数币", "数字人民币"]
+    private static let nonBankKeywords = ["微信", "支付宝", "制服宝", "京东", "抖音", "美团", "拼多多", "淘宝"]
+    private static let gameKeywords = ["游戏", "王者", "和平精英", "暗区", "三角洲", "地下城", "dnf", "部落冲突", "大话西游",
+        "乱世王者", "仙境传说", "原神", "崩坏", "星穹铁道", "绝区零", "蛋仔", "第五人格",
+        "明日方舟", "阴阳师", "梦幻西游", "率土之滨", "三国杀", "传奇", "魔兽", "炉石",
+        "英雄联盟", "穿越火线", "qq飞车", "天天酷跑", "斗地主", "掼蛋", "麻将", "心悦",
+        "q币", "点券", "皮肤", "首充", "回归奖励", "光与夜之恋", "金铲铲", "足球世界",
+        "云游戏", "4399"]
+
+    static func isBank(title: String) -> Bool {
+        if bankKeywords.contains(where: { title.contains($0) }) { return true }
+        // 立减金/数币多半是银行活动，但微信/支付宝那种不算银行
+        return bankSoftKeywords.contains(where: { title.contains($0) })
+            && !nonBankKeywords.contains(where: { title.contains($0) })
+    }
+    static func isGame(title: String) -> Bool {
+        let t = title.lowercased()
+        return gameKeywords.contains(where: { t.contains($0) })
+    }
+
     static func extract(title: String) -> WoolHighlight {
         lock.lock(); let hit = cache[title]; lock.unlock()
         if let hit { return hit }

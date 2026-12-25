@@ -108,6 +108,8 @@ final class WoolStore: ObservableObject {
     @Published var linkCount = 0
     @Published var qrCount = 0
     @Published var highlights: [String: WoolHighlight] = [:]
+    @Published var bankTids: Set<String> = []
+    @Published var gameTids: Set<String> = []
     @Published var timeTexts: [String: String] = [:]
     @Published var authors: [String: String] = [:]
     @Published var toastText: String?
@@ -127,6 +129,7 @@ final class WoolStore: ObservableObject {
             DetailCache.clearAll()
             items = []; newTids = []; readTids = []; favTids = []
             highlights = [:]; timeTexts = [:]; authors = [:]
+            bankTids = []; gameTids = []
             linkCount = 0; qrCount = 0; lastUpdated = nil
             return
         }
@@ -134,7 +137,7 @@ final class WoolStore: ObservableObject {
         let kept = items.filter { favTids.contains($0.tid) || ($0.date ?? .distantFuture) >= cutoff }
         items = kept
         let c = precompute(kept)
-        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
         WoolStorage.save(kept, "items.json")
         DetailCache.clearOlderThan(days: days, fav: favTids)
     }
@@ -143,15 +146,21 @@ final class WoolStore: ObservableObject {
         WoolStorage.saveMarks(read: readTids, fav: favTids)
     }
 
-    private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String]) {
+    private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String], Set<String>, Set<String>) {
         var hl: [String: WoolHighlight] = [:]; var tt: [String: String] = [:]; var au: [String: String] = [:]
+        // 分类板块一次算好存集合，筛选时直接查，不逐行跑关键词（防卡）
+        var bank: Set<String> = []; var game: Set<String> = []
+        for it in list {
+            if HighlightExtractor.isBank(title: it.title) { bank.insert(it.tid) }
+            if HighlightExtractor.isGame(title: it.title) { game.insert(it.tid) }
+        }
         // 只预计算前200行，其余行滚动到时现算（Highlight有小缓存），600条不全量常驻三份字典
         for it in list.prefix(200) {
             hl[it.tid] = HighlightExtractor.extract(title: it.title)
             tt[it.tid] = WoolDate.text(it.date)
             if let a = UserDefaults.standard.string(forKey: "author_\(it.tid)") { au[it.tid] = a }
         }
-        return (list.filter(\.hasLink).count, list.filter(\.hasQr).count, hl, tt, au)
+        return (list.filter(\.hasLink).count, list.filter(\.hasQr).count, hl, tt, au, bank, game)
     }
 
     private let listURL = URL(string: "https://app.kiko.loc.cc:8443/api/kanong/pushed")!
@@ -170,7 +179,7 @@ final class WoolStore: ObservableObject {
         if !cached.isEmpty {
             items = cached
             let c = precompute(cached)
-            linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+            linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
         }
     }
 
@@ -189,7 +198,7 @@ final class WoolStore: ObservableObject {
     func restorePrecompute() {
         guard highlights.isEmpty, !items.isEmpty else { return }
         let c = precompute(items)
-        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
     }
     func refresh(notifyEnabled: Bool, force: Bool = false, minInterval: TimeInterval = 60) async {
         if loading { return }
@@ -228,7 +237,7 @@ final class WoolStore: ObservableObject {
                 if !seen.isEmpty { newTids.formUnion(fresh.map(\.tid)) }
                 if let c {
                     items = list
-                    linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+                    linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
                 }
                 errorText = nil
                 lastUpdated = Date()
@@ -285,15 +294,21 @@ final class WoolStore: ObservableObject {
 
 enum WoolFilter: String, CaseIterable {
     case all = "全部"
+    case bank = "银行"
+    case game = "游戏"
     case link = "有链接"
     case qr = "有二维码"
     var icon: String {
         switch self {
         case .all: return "square.grid.2x2.fill"
+        case .bank: return "building.2.fill"
+        case .game: return "gamecontroller.fill"
         case .link: return "link"
         case .qr: return "qrcode"
         }
     }
+    /// 筛选条只放分类板块；有链接/有二维码在今日卡片里点
+    var inBar: Bool { self == .all || self == .bank || self == .game }
 }
 
 /// 全 App 统一视觉：橙→粉渐变（与 App 图标一致）
@@ -333,6 +348,8 @@ struct ContentView: View {
         store.items.filter { item in
             switch filter {
             case .all: break
+            case .bank: if !store.bankTids.contains(item.tid) { return false }
+            case .game: if !store.gameTids.contains(item.tid) { return false }
             case .link: if !item.hasLink { return false }
             case .qr: if !item.hasQr { return false }
             }
@@ -491,47 +508,62 @@ struct ContentView: View {
     private var headerCard: some View {
         let linkCount = store.linkCount
         let qrCount = store.qrCount
-        return HStack(spacing: 10) {
-            Text("羊")
-                .font(.system(size: 17, weight: .heavy, design: .rounded))
-                .foregroundStyle(WoolTheme.gradient)
-                .frame(width: 36, height: 36)
-                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.white))
-            VStack(alignment: .leading, spacing: 0) {
-                Text("今日羊毛 \(store.items.count) 条")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                Text(store.items.isEmpty ? "正在拉取…" : "最新 \(WoolDate.text(store.items.first?.date))")
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.85))
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 10) {
+                Text("羊")
+                    .font(.system(size: 19, weight: .heavy, design: .rounded))
+                    .foregroundStyle(WoolTheme.gradient)
+                    .frame(width: 40, height: 40)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("今日羊毛 \(store.items.count) 条")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundColor(.white)
+                    Text(store.items.isEmpty ? "正在拉取…" : "最新 \(WoolDate.text(store.items.first?.date))")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.85))
+                }
+                Spacer()
+                ProgressView().tint(.white).controlSize(.small).frame(width: 18, height: 18).opacity(store.loading ? 1 : 0)
             }
-            Spacer()
-            headerChip(icon: "link", text: "\(linkCount)")
-            headerChip(icon: "qrcode", text: "\(qrCount)")
-            ProgressView().tint(.white).controlSize(.small).frame(width: 18, height: 18).opacity(store.loading ? 1 : 0)
+            // 有链接/有二维码放卡片里，点一下筛选，再点一下取消
+            HStack(spacing: 10) {
+                headerChip(filter: .link, text: "有链接 \(linkCount)")
+                headerChip(filter: .qr, text: "有二维码 \(qrCount)")
+            }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(WoolTheme.gradient))
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(WoolTheme.gradient))
         .padding(.horizontal, 16)
         .padding(.top, 8)
     }
 
-    private func headerChip(icon: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon).font(.system(size: 11, weight: .bold))
-            Text(text).font(.caption.bold())
+    private func headerChip(filter f: WoolFilter, text: String) -> some View {
+        let selected = filter == f
+        return Button {
+            filter = selected ? .all : f
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: f.icon).font(.system(size: 14, weight: .bold))
+                Text(text).font(.subheadline.bold())
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy))
+                }
+            }
+            .foregroundColor(selected ? WoolTheme.pink : .white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.22)))
+            .overlay(Capsule().stroke(Color.white.opacity(selected ? 0 : 0.35), lineWidth: 1))
+            .contentShape(Capsule())
         }
-        .foregroundColor(.white)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(Color.white.opacity(0.22)))
-        .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
+        .buttonStyle(PressableStyle())
     }
 
     private var filterBar: some View {
         HStack(spacing: 4) {
-            ForEach(WoolFilter.allCases, id: \.self) { f in
+            ForEach(WoolFilter.allCases.filter(\.inBar), id: \.self) { f in
                 let selected = filter == f
                 Button {
                     filter = f
@@ -690,7 +722,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.7 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.8 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
