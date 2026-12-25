@@ -213,9 +213,10 @@ struct DetailView: View {
                         Text("正在拉正文…").foregroundColor(.secondary)
                     }
                 } else if loadFailed {
-                    Text("正文拉不到（中转暂时不通），点上面原帖链接看。")
+                    Text("正文拉不到（中转暂时不通），点打开原帖看。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    originalPostButton
                 } else if let detail {
                     if !detail.text.isEmpty {
                         sectionTitle("楼主正文")
@@ -253,7 +254,7 @@ struct DetailView: View {
                             }
                         }
                     }
-                    linkRow(title: "原帖链接", url: item.originalURL.absoluteString)
+                    originalPostButton
                     if !qrLinks.isEmpty {
                         sectionTitle("二维码解析链接")
                         ForEach(qrLinks, id: \.self) { link in
@@ -361,6 +362,20 @@ struct DetailView: View {
                 .frame(width: 4, height: 17)
             Text(text).font(.headline)
         }
+    }
+
+    /// 原帖只留一个打开按钮，不显示链接文字、不复制
+    private var originalPostButton: some View {
+        Link(destination: item.originalURL) {
+            Label("打开原帖", systemImage: "arrow.up.right")
+                .font(.footnote.bold())
+                .foregroundColor(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(WoolTheme.gradient))
+                .shadow(color: WoolTheme.pink.opacity(0.3), radius: 7, y: 3)
+        }
+        .buttonStyle(PressableStyle())
     }
 
     private func linkRow(title: String?, url: String) -> some View {
@@ -483,12 +498,12 @@ enum ThreadParser {
         html = html.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
         html = html.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
         if html.contains("主题正在审核") || html.contains("主题审核中") {
-            detail.text = "帖子审核中，正文暂时看不到，点原帖链接查看。"
+            detail.text = "帖子审核中，正文暂时看不到，点打开原帖查看。"
             return detail
         }
         let blocks = extractBlocks(html)
         guard var body = blocks.first else {
-            detail.text = "正文解析不到，点原帖链接查看。"
+            detail.text = "正文解析不到，点打开原帖查看。"
             return detail
         }
         let authors = extract(
@@ -513,7 +528,7 @@ enum ThreadParser {
         detail.text = String(bodyText.prefix(600))
         if detail.text.isEmpty {
             detail.text = detail.images.isEmpty
-                ? "楼主没写文字，点原帖链接查看。"
+                ? "楼主没写文字，点打开原帖查看。"
                 : "楼主只发了图片，看下面图片/二维码。"
         }
         // 评论重点：只抽关键句，不逐条倾倒
