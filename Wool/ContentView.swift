@@ -690,7 +690,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.6 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.7 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

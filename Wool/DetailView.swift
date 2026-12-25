@@ -146,11 +146,11 @@ enum DetailCache {
             "https://app.kiko.loc.cc:8443/kanong/xyk-\(tid)-1.htm",
             fallback.url!.absoluteString
         ]
-        for u in urls {
+        for (idx, u) in urls.enumerated() {
             if Task.isCancelled { return nil }
             guard let url = URL(string: u) else { continue }
             var req = URLRequest(url: url)
-            req.timeoutInterval = 8
+            req.timeoutInterval = idx == 0 ? 5 : 6
             if let (data, resp) = try? await WoolNet.session.data(for: req),
                let http = resp as? HTTPURLResponse, http.statusCode == 200,
                data.count > 200, data.count < 2 * 1024 * 1024,
