@@ -1,0 +1,299 @@
+import SwiftUI
+import UIKit
+import Vision
+
+struct ThreadDetail {
+    var text: String = ""
+    var links: [String] = []
+    var images: [String] = []
+}
+
+struct DetailView: View {
+    let item: WoolItem
+    @State private var detail: ThreadDetail?
+    @State private var loading = true
+    @State private var loadFailed = false
+    @State private var qrLinks: [String] = []
+    @State private var qrChecked = false
+    @State private var ocrText: String?
+    @State private var ocrLoading = false
+    @State private var copied: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(item.title)
+                    .font(.title3.bold())
+                Text(WoolDate.text(item.date))
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                linkRow(title: "原帖链接", url: item.originalURL.absoluteString)
+
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在拉正文…").foregroundColor(.secondary)
+                    }
+                } else if loadFailed {
+                    Text("正文拉不到（中转暂时不通），点上面原帖链接看。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                } else if let detail {
+                    if !detail.text.isEmpty {
+                        sectionTitle("正文")
+                        Text(detail.text)
+                            .font(.body)
+                            .textSelection(.enabled)
+                    }
+                    if !detail.links.isEmpty {
+                        sectionTitle("活动链接")
+                        ForEach(detail.links, id: \.self) { link in
+                            linkRow(title: nil, url: link)
+                        }
+                    }
+                    if !qrLinks.isEmpty {
+                        sectionTitle("二维码解析链接")
+                        ForEach(qrLinks, id: \.self) { link in
+                            linkRow(title: nil, url: link)
+                        }
+                    } else if qrChecked && !detail.images.isEmpty {
+                        Text("图片里的二维码没解析出链接，可点原帖长按图片识别。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
+                    if !detail.images.isEmpty {
+                        sectionTitle("帖子图片")
+                        ForEach(detail.images.prefix(4), id: \.self) { img in
+                            if let url = URL(string: img) {
+                                AsyncImage(url: url) { phase in
+                                    switch phase {
+                                    case .success(let image):
+                                        image.resizable().scaledToFit()
+                                    case .failure:
+                                        Text("图片加载失败")
+                                            .font(.footnote)
+                                            .foregroundColor(.secondary)
+                                    default:
+                                        ProgressView()
+                                    }
+                                }
+                                .cornerRadius(8)
+                            }
+                        }
+                        Button {
+                            Task { await runOCR(images: Array(detail.images.prefix(2))) }
+                        } label: {
+                            HStack {
+                                if ocrLoading { ProgressView() }
+                                Text(ocrLoading ? "AI认图中…" : "AI认图（读图片里的字）")
+                            }
+                        }
+                        .disabled(ocrLoading)
+                        if let ocrText {
+                            Text(ocrText)
+                                .font(.body)
+                                .textSelection(.enabled)
+                                .padding(10)
+                                .background(Color.secondary.opacity(0.1))
+                                .cornerRadius(8)
+                        }
+                    }
+                }
+            }
+            .padding()
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(18)
+            .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
+            .padding(16)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("羊毛详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .bottom) {
+            if let copied {
+                Text(copied)
+                    .font(.footnote)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.8))
+                    .foregroundColor(.white)
+                    .cornerRadius(16)
+                    .padding(.bottom, 24)
+            }
+        }
+        .task { await load() }
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text).font(.headline)
+    }
+
+    private func linkRow(title: String?, url: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let title {
+                Text(title).font(.headline)
+            }
+            Text(url)
+                .font(.footnote)
+                .foregroundColor(.blue)
+                .lineLimit(2)
+                .textSelection(.enabled)
+            HStack(spacing: 16) {
+                Button("复制") {
+                    UIPasteboard.general.string = url
+                    copied = "已复制"
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copied = nil
+                    }
+                }
+                if let u = URL(string: url), u.scheme == "http" || u.scheme == "https" {
+                    Link("打开", destination: u)
+                }
+            }
+            .font(.footnote)
+        }
+    }
+
+    private func load() async {
+        let html = await fetchThreadHTML(tid: item.tid)
+        loading = false
+        guard let html else {
+            loadFailed = true
+            return
+        }
+        let parsed = ThreadParser.parse(html: html)
+        detail = parsed
+        if !parsed.images.isEmpty {
+            qrLinks = await QRDecoder.decode(imageURLs: Array(parsed.images.prefix(4)))
+        }
+        qrChecked = true
+    }
+
+    private func fetchThreadHTML(tid: String) async -> String? {
+        var fallback = URLComponents(string: "https://api.allorigins.win/raw")!
+        fallback.queryItems = [URLQueryItem(
+            name: "url", value: "https://www.51kanong.com/xyk-\(tid)-1.htm")]
+        let urls = [
+            "https://app.kiko.loc.cc:8443/kanong/xyk-\(tid)-1.htm",
+            fallback.url!.absoluteString
+        ]
+        for s in urls {
+            guard let url = URL(string: s) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 18
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               data.count > 200,
+               let html = String(data: data, encoding: .utf8) {
+                return html
+            }
+        }
+        return nil
+    }
+
+    private func runOCR(images: [String]) async {
+        ocrLoading = true
+        defer { ocrLoading = false }
+        guard let url = URL(string: "https://app.kiko.loc.cc:8443/api/kanong/ocr") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 35
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["images": images])
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let results = obj["results"] as? [[String: Any]] else {
+                ocrText = "AI认图失败，稍后再试"
+                return
+            }
+            let parts = results.compactMap { r -> String? in
+                guard (r["ok"] as? Bool) == true, let t = r["text"] as? String, !t.isEmpty else { return nil }
+                return t
+            }
+            ocrText = parts.isEmpty ? "AI没认出字" : parts.joined(separator: "\n")
+        } catch {
+            ocrText = "AI认图失败，稍后再试"
+        }
+    }
+}
+
+enum ThreadParser {
+    static func parse(html: String) -> ThreadDetail {
+        var detail = ThreadDetail()
+        // 正文区域：Discuz 的 t_f 单元格，拿不到就用全文
+        var body = html
+        if let range = html.range(of: "class=\"t_f\"") {
+            let tail = String(html[range.lowerBound...])
+            if let end = tail.range(of: "</td>") {
+                body = String(tail[..<end.lowerBound])
+            } else {
+                body = tail
+            }
+        }
+        detail.links = extract(pattern: "href=\"(https?://[^\"]+)\"", in: body)
+            .filter { !$0.contains("51kanong.com") && !$0.contains("kanongyun.com") }
+        detail.images = extract(pattern: "<img[^>]+src=\"([^\"]+)\"", in: body)
+            .map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
+            .filter { $0.hasPrefix("http") }
+        detail.text = plainText(body)
+        // 去重保序
+        detail.links = Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links
+        detail.images = Array(NSOrderedSet(array: detail.images)) as? [String] ?? detail.images
+        return detail
+    }
+
+    private static func extract(pattern: String, in text: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.matches(in: text, range: range).compactMap { m in
+            guard m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) else { return nil }
+            return String(text[r]).replacingOccurrences(of: "&amp;", with: "&")
+        }
+    }
+
+    private static func plainText(_ html: String) -> String {
+        var s = html
+        s = s.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "<br[^>]*>", with: "\n", options: .regularExpression)
+        s = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+        let lines = s.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        return lines.joined(separator: "\n").prefix(2000).description
+    }
+}
+
+enum QRDecoder {
+    static func decode(imageURLs: [String]) async -> [String] {
+        var found: [String] = []
+        for s in imageURLs {
+            guard let url = URL(string: s) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 15
+            guard let (data, _) = try? await URLSession.shared.data(for: req),
+                  let image = UIImage(data: data),
+                  let cg = image.cgImage else { continue }
+            let results = await Task.detached(priority: .utility) { () -> [String] in
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
+                try? handler.perform([request])
+                return (request.results ?? []).compactMap { $0.payloadStringValue }
+            }.value
+            for r in results where !found.contains(r) {
+                found.append(r)
+            }
+        }
+        return found
+    }
+}
