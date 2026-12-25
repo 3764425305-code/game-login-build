@@ -1860,23 +1860,26 @@ final class AppStore: ObservableObject {
     // 同名/近似名去重，同一个已添加游戏只对应接口里最匹配的一条。
     @MainActor
     func fetchCKCandidates(accountID: UUID) async throws -> CKSyncFetchResult {
-        let fetched: [CKGame]
-        var dnfExactError: String?
-        if let credential = CKStore.load(accountID: accountID),
-           credential.url.contains("gamecenter.qq.com"),
-           let cookie = credential.cookie, cookie.contains("skey=") {
-            fetched = try await QQGameFetcher.fetch(cookie: cookie)
-        } else if let credential = CKStore.load(accountID: accountID) {
-            let r = try await CKFetcher.fetch(credential)
-            fetched = r.games
-            dnfExactError = r.dnfExactError
-        } else if let qq = QQCreditStore.load(accountID: accountID)
-                    ?? CreditStore.load(accountID: accountID),
-                  let cookie = qq.cookie, cookie.contains("skey=") {
-            // 没微信接口但扫过 QQ 码：用 QQ 登录凭证拉 QQ 游戏时间
-            fetched = try await QQGameFetcher.fetch(cookie: cookie)
-        } else {
-            throw CKError.noCK
+        // 游戏同步总时限 5 秒（2026-12-26 用户：接口过期转十几秒才报）：
+        // QQ 路径多组合重试+网页兜底、微信路径主请求+抗魔请求串行，
+        // 以前最长能转几十秒；现在 5 秒没回来直接报失败，不再干等
+        let (fetched, dnfExactError) = try await withGameSyncTimeout {
+            () async throws -> ([CKGame], String?) in
+            if let credential = CKStore.load(accountID: accountID),
+               credential.url.contains("gamecenter.qq.com"),
+               let cookie = credential.cookie, cookie.contains("skey=") {
+                return (try await QQGameFetcher.fetch(cookie: cookie), nil)
+            } else if let credential = CKStore.load(accountID: accountID) {
+                let r = try await CKFetcher.fetch(credential)
+                return (r.games, r.dnfExactError)
+            } else if let qq = QQCreditStore.load(accountID: accountID)
+                        ?? CreditStore.load(accountID: accountID),
+                      let cookie = qq.cookie, cookie.contains("skey=") {
+                // 没微信接口但扫过 QQ 码：用 QQ 登录凭证拉 QQ 游戏时间
+                return (try await QQGameFetcher.fetch(cookie: cookie), nil)
+            } else {
+                throw CKError.noCK
+            }
         }
         let localGames = account(accountID)?.games ?? []
 
@@ -7391,6 +7394,35 @@ enum CKError: LocalizedError {
     }
 }
 
+// 游戏同步 5 秒总时限：先回来的算数，超时直接报失败并取消在跑的请求。
+// 不用 TaskGroup 竞速——组要等所有子任务结束才返回，网页兜底那种
+// 不响应取消的会把报错拖住；这里超时先报，迟到的结果丢弃。
+// 超时报 network 不报 expired：慢网不等于接口过期，
+// 不误存「接口已失效」通知（单个号弹窗文案照旧提示可能过期）
+func withGameSyncTimeout<T>(_ operation: @escaping () async throws -> T)
+    async throws -> T {
+    try await withCheckedThrowingContinuation { cont in
+        let lock = NSLock()
+        var resumed = false
+        func resume(_ result: Result<T, Error>) {
+            lock.lock()
+            if resumed { lock.unlock(); return }
+            resumed = true
+            lock.unlock()
+            cont.resume(with: result)
+        }
+        let work = Task {
+            do { resume(.success(try await operation())) }
+            catch { resume(.failure(error)) }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            work.cancel()
+            resume(.failure(CKError.network("同步超时（5秒）")))
+        }
+    }
+}
+
 // 钥匙串存取：每个微信号一条，service 固定，account 用微信号 id
 enum CKStore {
     private static let service = "com.kiko.gamelogin.ck"
@@ -7700,7 +7732,7 @@ enum CKFetcher {
         -> (games: [CKGame], dnfExactError: String?) {
         guard let url = URL(string: credential.url) else { throw CKError.badText }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        request.timeoutInterval = 5
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
             + "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
             + "MicroMessenger/8.0.75 NetType/WIFI Language/zh_CN",
@@ -7799,7 +7831,7 @@ enum CKFetcher {
         comps.queryItems = items
         guard let url = comps.url else { return (nil, "准确数链接拼不出来") }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        request.timeoutInterval = 5
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
             + "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
             + "MicroMessenger/8.0.75 NetType/WIFI Language/zh_CN",
@@ -7896,12 +7928,13 @@ enum QQGameFetcher {
         var seen = Set<String>()
         attempts = attempts.filter { seen.insert("\($0.gtk)|\($0.ptk ?? "")").inserted }
         var lastError: Error = CKError.expired("QQ同步失败")
-        let deadline = Date().addingTimeInterval(25)
+        let deadline = Date().addingTimeInterval(5)
         for attempt in attempts {
             if Date() > deadline { break }
             do {
                 return try await fetchPages(cookie: mergedCookie, gtk: attempt.gtk, ptk: attempt.ptk)
             } catch {
+                if Task.isCancelled { throw error }
                 lastError = error
             }
         }
@@ -7921,6 +7954,7 @@ enum QQGameFetcher {
         do {
             return try await fetchPagesDirect(cookie: cookie, gtk: gtk, ptk: ptk)
         } catch {
+            if Task.isCancelled { throw error }
             let runner = QQGameWebRunner(cookies: parseCookies(cookie), gtk: gtk, ptk: ptk)
             return try await runner.run()
         }
@@ -7940,7 +7974,7 @@ enum QQGameFetcher {
             }
             var req = URLRequest(url: URL(string: url)!)
             req.httpMethod = "POST"
-            req.timeoutInterval = 8
+            req.timeoutInterval = 5
             req.setValue("application/x-www-form-urlencoded",
                          forHTTPHeaderField: "Content-Type")
             req.setValue("https://speed.gamecenter.qq.com",
@@ -8006,7 +8040,7 @@ enum QQGameFetcher {
                         "QQ同步超时[\(stage)]" + self.diag())))
                 }
                 timeoutItem = item
-                DispatchQueue.main.asyncAfter(deadline: .now() + 40, execute: item)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: item)
                 Task { await self.start() }
             }
         }
@@ -8035,14 +8069,15 @@ enum QQGameFetcher {
             // 自己下发凭证，再在页面里 fetch。唤起 QQ 的 scheme 仍拦下。
             webView.load(URLRequest(url: URL(string: "https://youxi.gamecenter.qq.com/")!))
             // 104 版真机超时：didFinish 可能不来。强制推进：
-            // 6 秒后不管页面加载完没都跳 static，再 4 秒后强制发请求。
+            // 2.5 秒后不管页面加载完没都跳 static，再 1.5 秒后强制发请求
+            // （2026-12-26 同步总时限改 5 秒，等待同步改短）。
             Task {
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
                 guard !self.finished, !self.wentStatic else { return }
                 self.wentStatic = true
                 webView.load(URLRequest(url: URL(
                     string: "https://static.gamecenter.qq.com/")!))
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard !self.finished, !self.startedFetch else { return }
                 // 不在 static 页不发请求（登录页发必跨域失败），
                 // 重新跳 static，等 didCommit/didFinish 触发
@@ -8096,7 +8131,7 @@ enum QQGameFetcher {
                 // 同一个 WebView 的 Cookie 保留。
                 wentStatic = true
                 Task {
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    try? await Task.sleep(nanoseconds: 800_000_000)
                     guard !self.finished else { return }
                     webView.load(URLRequest(url: URL(
                         string: "https://static.gamecenter.qq.com/")!))
@@ -8105,7 +8140,7 @@ enum QQGameFetcher {
             }
             startedFetch = true
             Task {
-                try? await Task.sleep(nanoseconds: 800_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
                 await self.fetchAllPages(webView)
             }
         }
@@ -8165,7 +8200,7 @@ enum QQGameFetcher {
                 const body = 'params=' + encodeURIComponent(JSON.stringify({ pageNo: page }));
                 try {
                     const ctl = new AbortController();
-                    setTimeout(function(){ ctl.abort(); }, 8000);
+                    setTimeout(function(){ ctl.abort(); }, 2500);
                     const r = await fetch(url, {
                         method: 'POST', credentials: 'include', signal: ctl.signal,
                         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -8177,7 +8212,7 @@ enum QQGameFetcher {
                         const xhr = new XMLHttpRequest();
                         xhr.open('POST', url, true);
                         xhr.withCredentials = true;
-                        xhr.timeout = 8000;
+                        xhr.timeout = 2500;
                         xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
                         xhr.onload = function() { resolve(xhr.status + '\\n' + xhr.responseText); };
                         xhr.onerror = function() {
