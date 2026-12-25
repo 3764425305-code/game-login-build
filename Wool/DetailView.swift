@@ -177,6 +177,15 @@ struct DetailView: View {
                             .font(.body)
                             .textSelection(.enabled)
                     }
+                    // 活动链接紧跟正文，一键复制；旧缓存也从正文现提
+                    let actLinks = Array(NSOrderedSet(array:
+                        detail.links + ThreadParser.textLinks(detail.text))) as? [String] ?? detail.links
+                    if !actLinks.isEmpty {
+                        sectionTitle("活动链接（点复制）")
+                        ForEach(actLinks, id: \.self) { link in
+                            linkRow(title: nil, url: link)
+                        }
+                    }
                     sectionTitle("评论重点")
                     if detail.commentKeys.isEmpty {
                         Text(detail.commentCount == 0 ? "暂无评论"
@@ -199,12 +208,6 @@ struct DetailView: View {
                         }
                     }
                     linkRow(title: "原帖链接", url: item.originalURL.absoluteString)
-                    if !detail.links.isEmpty {
-                        sectionTitle("活动链接")
-                        ForEach(detail.links, id: \.self) { link in
-                            linkRow(title: nil, url: link)
-                        }
-                    }
                     if !qrLinks.isEmpty {
                         sectionTitle("二维码解析链接")
                         ForEach(qrLinks, id: \.self) { link in
@@ -251,11 +254,14 @@ struct DetailView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .background(Color(.secondarySystemGroupedBackground))
             .cornerRadius(18)
             .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
-            .padding(16)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("羊毛详情")
@@ -421,15 +427,11 @@ enum ThreadParser {
         if let r = body.range(of: "更多帖子推荐") {
             body = String(body[..<r.lowerBound])
         }
-        detail.links = extract(pattern: "href=\"(https?://[^\"]+)\"", in: body)
-            .filter { !$0.contains("51kanong.com") && !$0.contains("kanongyun.com")
-                && !$0.contains("kanongwang.com") && !$0.contains("kanongquan.com") }
-        // 正文裸写域名入口（如 hccb.cn/26n）
+        // 活动链接：href + 正文纯文本链接（短信里贴的 https://…）+ 裸域名
         let bodyText = plainText(body)
-        for d in extract(pattern: "(?<![\\w./-])((?:[a-z0-9-]+\\.)+(?:cn|com|net|top|xyz)(?:/\\S*)?)",
-                         in: bodyText) where !d.contains("kanong") {
-            detail.links.append("https://" + d.trimmingCharacters(in: CharacterSet(charactersIn: "。，,")))
-        }
+        detail.links = extract(pattern: "href=\"(https?://[^\"]+)\"", in: body)
+            .filter { isActivityLink($0) }
+        detail.links += textLinks(bodyText)
         detail.images = extract(pattern: "<img[^>]+src=\"([^\"]+)\"", in: body)
             .map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
             .filter { $0.hasPrefix("http") && !$0.contains("avatar") && !$0.contains("logo")
@@ -445,15 +447,50 @@ enum ThreadParser {
         var comments: [(author: String, text: String, links: [String])] = []
         for i in 1..<blocks.count {
             let name = i < authors.count ? authors[i] : "网友"
-            let cLinks = extract(pattern: "href=\"(https?://[^\"]+)\"", in: blocks[i])
-                .filter { !$0.contains("kanong") }
-            comments.append((name, plainText(blocks[i]), cLinks))
+            let cText = plainText(blocks[i])
+            var cLinks = extract(pattern: "href=\"(https?://[^\"]+)\"", in: blocks[i])
+                .filter { isActivityLink($0) }
+            cLinks += textLinks(cText)
+            cLinks = Array(NSOrderedSet(array: cLinks)) as? [String] ?? cLinks
+            comments.append((name, cText, cLinks))
+            // 评论里的链接也进活动链接区，一键复制
+            detail.links += cLinks
         }
         detail.commentCount = comments.count
         detail.commentKeys = HighlightExtractor.commentKeys(comments)
-        detail.links = Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links
+        detail.links = Array((Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links).prefix(20))
         detail.images = Array(NSOrderedSet(array: detail.images)) as? [String] ?? detail.images
         return detail
+    }
+
+    /// 活动链接过滤：排除原帖/卡农站内/图片/静态资源
+    static func isActivityLink(_ u: String) -> Bool {
+        let low = u.lowercased()
+        guard low.hasPrefix("http://") || low.hasPrefix("https://") else { return false }
+        if low.contains("kanong") || low.contains("allorigins") { return false }
+        let path = low.split(separator: "?").first.map(String.init) ?? low
+        for ext in [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".css", ".js", ".ico"] {
+            if path.hasSuffix(ext) { return false }
+        }
+        if low.contains("avatar") || low.contains("/logo") { return false }
+        return true
+    }
+
+    /// 从纯文本提取链接：完整 https://…（含短信里贴的）+ 裸域名入口（如 hccb.cn/26n）
+    static func textLinks(_ text: String) -> [String] {
+        var out: [String] = []
+        var rest = text
+        for u in extract(pattern: "(https?://[A-Za-z0-9\\-._~:/?#@!$&()*+,;=%]+)", in: text) {
+            let clean = u.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\u{3002}\u{ff0c}"))
+            if isActivityLink(clean) { out.append(clean) }
+            rest = rest.replacingOccurrences(of: u, with: " ")
+        }
+        for d in extract(pattern: "(?<![\\w./-])((?:[a-z0-9-]+\\.)+(?:cn|com|net|top|xyz|cc|me|io)(?:/[A-Za-z0-9\\-._~:/?#@!$&()*+,;=%]*)?)",
+                         in: rest) {
+            let clean = "https://" + d.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\u{3002}\u{ff0c}"))
+            if isActivityLink(clean) { out.append(clean) }
+        }
+        return Array(NSOrderedSet(array: out)) as? [String] ?? out
     }
 
     /// 所有楼层正文 div（comiis_messages），按 div 嵌套配平；兜底 Discuz t_f。
