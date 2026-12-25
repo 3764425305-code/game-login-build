@@ -56,17 +56,17 @@ final class WoolStore: ObservableObject {
     @Published var highlights: [String: WoolHighlight] = [:]
     @Published var timeTexts: [String: String] = [:]
     @Published var authors: [String: String] = [:]
+    @Published var toastText: String?
+    private var toastToken = 0
 
-    private func precompute(_ list: [WoolItem]) {
-        linkCount = list.filter(\.hasLink).count
-        qrCount = list.filter(\.hasQr).count
+    private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String]) {
         var hl: [String: WoolHighlight] = [:]; var tt: [String: String] = [:]; var au: [String: String] = [:]
         for it in list {
             hl[it.tid] = HighlightExtractor.extract(title: it.title)
             tt[it.tid] = WoolDate.text(it.date)
             if let a = UserDefaults.standard.string(forKey: "author_\(it.tid)") { au[it.tid] = a }
         }
-        highlights = hl; timeTexts = tt; authors = au
+        return (list.filter(\.hasLink).count, list.filter(\.hasQr).count, hl, tt, au)
     }
 
     private let listURL = URL(string: "https://app.kiko.loc.cc:8443/api/kanong/pushed")!
@@ -77,14 +77,15 @@ final class WoolStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: cacheKey),
            let cached = try? JSONDecoder().decode([WoolItem].self, from: data) {
             items = cached
-            precompute(cached)
+            let c = precompute(cached)
+            linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
         }
     }
 
     private var lastRefreshAt: Date?
-    func refresh(notifyEnabled: Bool) async {
+    func refresh(notifyEnabled: Bool, force: Bool = false) async {
         if loading { return }
-        if let last = lastRefreshAt, Date().timeIntervalSince(last) < 20, !items.isEmpty { return }
+        if !force, let last = lastRefreshAt, Date().timeIntervalSince(last) < 20, !items.isEmpty { return }
         loading = true
         defer { loading = false }
         do {
@@ -96,31 +97,55 @@ final class WoolStore: ObservableObject {
                 throw URLError(.badServerResponse)
             }
             let decoded = try JSONDecoder().decode(PushedResponse.self, from: data)
+            // 去重：重复 tid 会让 List 差分错乱、行重影
+            var seenTid = Set<String>()
+            let list = decoded.items.filter { seenTid.insert($0.tid).inserted }
             let seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
-            let fresh = decoded.items.filter { !seen.contains($0.tid) }
-            if !seen.isEmpty {
-                newTids.formUnion(fresh.map(\.tid))
-                if notifyEnabled && !fresh.isEmpty {
-                    Self.notify(fresh)
-                }
+            let fresh = list.filter { !seen.contains($0.tid) }
+            let oldTids = Set(items.map(\.tid))
+            let added = list.filter { !oldTids.contains($0.tid) }.count
+            if !seen.isEmpty && notifyEnabled && !fresh.isEmpty {
+                Self.notify(fresh)
             }
             lastRefreshAt = Date()
-            if decoded.items.map(\.tid) != items.map(\.tid) || items.isEmpty {
-                var tx = Transaction(); tx.disablesAnimations = true
-                withTransaction(tx) {
-                    items = decoded.items
-                    precompute(decoded.items)
+            let changed = list.map(\.tid) != items.map(\.tid)
+            let c = changed ? precompute(list) : nil
+            // 所有状态一次无动画提交，避免多次重绘导致列表重影/跳动
+            var tx = Transaction(); tx.disablesAnimations = true
+            withTransaction(tx) {
+                if !seen.isEmpty { newTids.formUnion(fresh.map(\.tid)) }
+                if let c {
+                    items = list
+                    linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+                }
+                errorText = nil
+                lastUpdated = Date()
+                if force {
+                    toastText = added > 0 ? "已刷新 · 新增 \(added) 条" : "已是最新"
                 }
             }
-            errorText = nil
-            lastUpdated = Date()
-            DetailCache.prefetch(decoded.items.map(\.tid))
-            UserDefaults.standard.set(decoded.items.map(\.tid), forKey: seenKey)
-            if let cache = try? JSONEncoder().encode(decoded.items) {
+            if force { scheduleToastClear() }
+            DetailCache.prefetch(list.map(\.tid))
+            UserDefaults.standard.set(list.map(\.tid), forKey: seenKey)
+            if let cache = try? JSONEncoder().encode(list) {
                 UserDefaults.standard.set(cache, forKey: cacheKey)
             }
         } catch {
-            errorText = "拉不到羊毛列表，检查网络后下拉重试"
+            var tx = Transaction(); tx.disablesAnimations = true
+            withTransaction(tx) {
+                errorText = "拉不到羊毛列表，检查网络后下拉重试"
+                if force { toastText = "刷新失败，检查网络" }
+            }
+            if force { scheduleToastClear() }
+        }
+    }
+
+    private func scheduleToastClear() {
+        toastToken += 1
+        let token = toastToken
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if toastToken == token { toastText = nil }
         }
     }
 
@@ -214,7 +239,7 @@ struct ContentView: View {
                     Spacer()
                     Text(errorText).foregroundColor(.secondary)
                     Button {
-                        Task { await store.refresh(notifyEnabled: notifyEnabled) }
+                        Task { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
                     } label: {
                         Label("重试", systemImage: "arrow.clockwise")
                             .font(.subheadline.bold())
@@ -237,10 +262,12 @@ struct ContentView: View {
                 } else {
                     List {
                         headerCard
+                            .id("wool-header")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
                         filterBar
+                            .id("wool-filter")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
@@ -258,9 +285,10 @@ struct ContentView: View {
                             .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
+                    .transaction { $0.animation = nil }
                     .scrollContentBackground(.hidden)
                     .background(Color(.systemGroupedBackground))
-                    .refreshable { await store.refresh(notifyEnabled: notifyEnabled) }
+                    .refreshable { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
                 }
             }
             .navigationTitle("羊毛监控")
@@ -272,16 +300,23 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        Task { await store.refresh(notifyEnabled: notifyEnabled) }
+                        Task { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(WoolTheme.gradient)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
-                            .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                        Group {
+                            if store.loading {
+                                ProgressView().controlSize(.small).tint(WoolTheme.pink)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundStyle(WoolTheme.gradient)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color(.secondarySystemGroupedBackground)))
+                        .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
                     }
                     .buttonStyle(PressableStyle())
+                    .disabled(store.loading)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button { showSettings = true } label: {
@@ -293,6 +328,19 @@ struct ContentView: View {
                             .overlay(Circle().stroke(Color.primary.opacity(0.06), lineWidth: 1))
                     }
                     .buttonStyle(PressableStyle())
+                }
+            }
+            .overlay(alignment: .top) {
+                if let toast = store.toastText {
+                    Text(toast)
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(WoolTheme.gradient))
+                        .shadow(color: WoolTheme.pink.opacity(0.35), radius: 8, y: 3)
+                        .padding(.top, 6)
+                        .transition(.opacity)
                 }
             }
             .sheet(isPresented: $showSettings) {
@@ -472,7 +520,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.3 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 1.5 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
