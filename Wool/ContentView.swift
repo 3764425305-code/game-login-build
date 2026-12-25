@@ -509,18 +509,6 @@ struct ContentView: View {
             headerChip(icon: "link", text: "\(linkCount)")
             headerChip(icon: "qrcode", text: "\(qrCount)")
             ProgressView().tint(.white).controlSize(.small).frame(width: 18, height: 18).opacity(store.loading ? 1 : 0)
-            Button { showSettings = true } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "gearshape.fill")
-                    Text("设置")
-                }
-                .font(.system(size: 13, weight: .bold))
-                .foregroundColor(WoolTheme.orange)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(Color.white))
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -702,7 +690,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 2.5 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 2.6 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
