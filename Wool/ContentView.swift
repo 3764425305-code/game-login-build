@@ -371,23 +371,39 @@ struct ContentView: View {
     }
 
     private func row(_ item: WoolItem) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let hl = HighlightExtractor.extract(title: item.title)
+        return HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 6) {
-                    if store.newTids.contains(item.tid) {
-                        Text("新")
-                            .font(.caption2.bold())
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(WoolTheme.gradient))
+                if hl.hasAny || store.newTids.contains(item.tid) {
+                    HStack(spacing: 7) {
+                        if store.newTids.contains(item.tid) {
+                            Text("新")
+                                .font(.caption2.bold())
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(WoolTheme.gradient))
+                        }
+                        if let amount = hl.amount {
+                            Text(amount)
+                                .font(.system(size: 20, weight: .heavy, design: .rounded))
+                                .foregroundStyle(WoolTheme.gradient)
+                        }
+                        if let platform = hl.platform { tag(platform, icon: "building.2", WoolTheme.orange) }
+                        if let type = hl.type { tag(type, icon: "ticket", WoolTheme.pink) }
                     }
-                    Text(item.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .lineSpacing(2)
-                        .lineLimit(2)
                 }
+                Text(hl.cleanTitle.isEmpty ? "（无标题）" : hl.cleanTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .lineSpacing(2)
+                    .lineLimit(2)
                 HStack(spacing: 7) {
+                    if let author = UserDefaults.standard.string(forKey: "author_\(item.tid)") {
+                        HStack(spacing: 3) {
+                            Image(systemName: "person").font(.system(size: 11))
+                            Text(author).lineLimit(1)
+                        }
+                    }
                     HStack(spacing: 3) {
                         Image(systemName: "clock").font(.system(size: 11))
                         Text(WoolDate.text(item.date))
@@ -454,7 +470,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.1 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 1.2 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

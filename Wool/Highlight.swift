@@ -1,0 +1,225 @@
+import Foundation
+
+/// 抓重点：规则提取平台/金额/类型 + 标题清理。不依赖 AI，提取不到不编造。
+struct WoolHighlight {
+    var platform: String?
+    var amount: String?
+    var type: String?
+    var cleanTitle: String
+    var hasAny: Bool { platform != nil || amount != nil || type != nil }
+}
+
+struct CommentKey: Identifiable {
+    let category: String
+    let author: String
+    let text: String
+    var id: String { category + author + text }
+}
+
+enum HighlightExtractor {
+    private static var cache: [String: WoolHighlight] = [:]
+
+    private static let platforms: [(String, String)] = [
+        ("中国银行", "中行"), ("农业银行", "农行"), ("工商银行", "工行"), ("建设银行", "建行"),
+        ("招商银行", "招行"), ("交通银行", "交行"), ("邮储银行", "邮储"), ("邮政储蓄", "邮储"),
+        ("杭州银行", "杭州银行"), ("湖北银行", "湖北银行"), ("苏州银行", "苏州银行"),
+        ("宁波银行", "宁波银行"), ("北京银行", "北京银行"), ("上海银行", "上海银行"),
+        ("江苏银行", "江苏银行"), ("南京银行", "南京银行"), ("长沙银行", "长沙银行"),
+        ("成都银行", "成都银行"), ("徽商银行", "徽商银行"), ("浙商银行", "浙商"),
+        ("浦发银行", "浦发"), ("光大银行", "光大"), ("中信银行", "中信"), ("兴业银行", "兴业"),
+        ("民生银行", "民生"), ("平安银行", "平安"), ("华夏银行", "华夏"), ("广发银行", "广发"),
+        ("农商行", "农商"), ("农商", "农商"), ("中行", "中行"), ("农行", "农行"),
+        ("工行", "工行"), ("建行", "建行"), ("招行", "招行"), ("招商", "招行"),
+        ("交行", "交行"), ("交银", "交行"), ("浦发", "浦发"), ("光大", "光大"),
+        ("浙商", "浙商"), ("邮储", "邮储"), ("微信", "微信"), ("京东", "京东"),
+        ("支付宝", "支付宝"), ("制服宝", "支付宝"), ("云闪付", "云闪付"),
+        ("抖音", "抖音"), ("美团", "美团"), ("饿了么", "饿了么"), ("拼多多", "拼多多"),
+        ("淘宝", "淘宝"), ("华为", "华为"), ("丰收互联", "丰收互联"),
+        ("部落冲突", "部落冲突"), ("大话西游", "大话西游"), ("乱世王者", "乱世王者"),
+        ("仙境传说", "仙境传说"), ("粤友惠", "粤友惠"), ("自如", "自如"),
+        ("常熟", "常熟银行"), ("娇娇", "交行"), ("宁波交通", "交行"), ("交通宁波", "交行"),
+        ("暗区突围", "暗区突围")
+    ]
+    private static let types = ["立减金", "数字人民币", "数币", "红包", "回归", "签到", "抽奖",
+                                "摇优惠", "测额", "新人礼", "见面礼", "企微", "投保", "游戏圈",
+                                "邀请", "注册", "风险评估", "立减", "优惠券", "券", "劵",
+                                "返现", "积分", "会员", "免费"]
+    private static let cnNum: [String: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+                                               "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+
+    static func extract(title: String) -> WoolHighlight {
+        if let hit = cache[title] { return hit }
+        let clean = cleanTitle(title)
+        let h = WoolHighlight(platform: platform(in: clean),
+                              amount: amount(in: clean),
+                              type: type(in: clean),
+                              cleanTitle: clean)
+        if cache.count > 600 { cache.removeAll() }
+        cache[title] = h
+        return h
+    }
+
+    /// 标题缺的重点从正文补（标题+内容两处）
+    static func merged(title: String, body: String) -> WoolHighlight {
+        var h = extract(title: title)
+        if h.platform == nil { h.platform = platform(in: body) }
+        if h.amount == nil { h.amount = amount(in: body) }
+        if h.type == nil { h.type = type(in: body) }
+        return h
+    }
+
+    static func cleanTitle(_ raw: String) -> String {
+        var s = raw
+        s = replace(s, "#小程序://\\S+", "")
+        s = replace(s, "https?://\\S+", "")
+        s = replace(s, "【([^】]*)】", "$1")
+        let junk = ["哪位老哥帮看看这活动是哪里的[，,]?", "刚收到短信[，,]?", "中行待机状态",
+                    "福利到[，,]?点击手机银行链接领取", "仅限受邀客户[！!]*", "您的专属",
+                    "已就绪[，,]?数量有限[，,]?先到先得?", "兄弟们可以试试看[，,]?",
+                    "老哥们[，,]?", "感谢前面老哥分享", "数量有限[，,]?先到先",
+                    "中国银行中国银行"]
+        for (i, p) in junk.enumerated() {
+            s = replace(s, p, i == junk.count - 1 ? "中国银行" : "")
+        }
+        s = replace(s, "([！!？?。])\\1+", "$1")
+        s = replace(s, "\\s+", " ")
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: " ，,。！!#"))
+    }
+
+    private static func platform(in s: String) -> String? {
+        for (k, v) in platforms where s.contains(k) { return v }
+        if let g = groups("([\\u4e00-\\u9fa5]{2,4}(?:银行|农商))", in: s), let first = g.first {
+            return first
+        }
+        return nil
+    }
+
+    private static func type(in s: String) -> String? {
+        for k in types where s.contains(k) {
+            if k == "数字人民币" { return "数币" }
+            if k == "劵" || k == "优惠券" { return "券" }
+            return k
+        }
+        return nil
+    }
+
+    private static func amount(in s: String) -> String? {
+        if let g = groups("(\\d{2,})\\s*[-减]\\s*(\\d+(?:\\.\\d+)?)(?!\\d)", in: s),
+           g.count == 2, let base = Double(g[0]), base >= 50 {
+            return "满\(g[0])减\(g[1])"
+        }
+        if let g = groups("(?<![\\d.])[-减]\\s*(\\d+(?:\\.\\d+)?)(?!\\d)", in: s), let v = g.first {
+            return "减\(v)"
+        }
+        if let g = groups("(\\d+(?:\\.\\d+)?)\\s*买\\s*(\\d+(?:\\.\\d+)?)", in: s), g.count == 2 {
+            return "\(g[0])买\(g[1])"
+        }
+        if let g = groups("(\\d+(?:\\.\\d+)?)\\s*[＊*x×]\\s*(\\d+)", in: s), g.count == 2 {
+            return "\(g[0])×\(g[1])"
+        }
+        if let g = groups("(?:送|中了?)\\s*[两二]个\\s*(\\d+(?:\\.\\d+)?)", in: s), let v = g.first {
+            return "\(v)元×2"
+        }
+        if let g = groups("(\\d+(?:\\.\\d+)?)\\s*Q币", in: s), let v = g.first {
+            return "\(v)Q币"
+        }
+        if let g = groups("人人\\s*(\\d+(?:\\.\\d+)?)(?![\\d.])", in: s), let v = g.first {
+            return "\(v)元"
+        }
+        // 同数字元优先于毛（人人5毛=5元立减金）
+        let yuan = groups("(\\d+(?:\\.\\d+)?)\\s*(?:元|块钱|块)", in: s)?.first
+        let mao = groups("(\\d+(?:\\.\\d+)?)\\s*毛", in: s)?.first
+        if let yuan, let mao, yuan == mao { return "\(yuan)元" }
+        if let g = groups("(\\d+(?:\\.\\d+)?)\\s*(元|块钱|块|毛)", in: s), g.count == 2 {
+            return "\(g[0])\(g[1] == "毛" ? "毛" : "元")"
+        }
+        if let g = groups("([一二两三四五六七八九十])\\s*(毛|块|元)", in: s), g.count == 2,
+           let n = cnNum[g[0]] {
+            return "\(n)\(g[1] == "毛" ? "毛" : "元")"
+        }
+        if let g = groups("(?:立减金?|红包|券|劵|领|得|送|秒|最高|最低|中了?|拿下|润|返)\\s*(\\d+(?:\\.\\d+)?)(?![\\d.])", in: s),
+           let v = g.first {
+            return "\(v)元"
+        }
+        if let g = groups("(\\d+(?:\\.\\d+)?)\\s*(?:润|大毛|拿下)", in: s), let v = g.first {
+            return "\(v)元"
+        }
+        if let g = groups("(?:银行|农商|中行|农行|工行|建行|招行|交行|浦发|光大|浙商|微信|京东|企微|娇娇|交通)\\D{0,4}?(\\d+(?:\\.\\d+)?)(?![\\d.])", in: s),
+           let v = g.first, let d = Double(v), d <= 1000 {
+            return "\(v)元"
+        }
+        return nil
+    }
+
+    // MARK: - 评论重点
+
+    private static let commentRules: [(String, String)] = [
+        ("失效/拉闸", "反申请|扣回|拉闸|失效|领完|没了|结束了|已结束|别试了|黄了"),
+        ("领取条件", "特邀|受邀|上海卡|浙江|宁波卡|本地|线下|电子卡|二类|新人|首绑|实名|开通|绑定|需要|得去|要本金|本金|上限|非柜"),
+        ("实测结果", "已领|领到|到账|拿下|成功|感谢|拉出来|优惠了|没次数|完成不了|不给|不行|没有|没这个|三笔|秒领|秒到"),
+        ("入口", "入口|小程序|链接发|搜")
+    ]
+
+    /// comments: (评论人, 评论原文)；只留重点句，不逐条倾倒
+    static func commentKeys(_ comments: [(author: String, text: String, links: [String])]) -> [CommentKey] {
+        var out: [CommentKey] = []
+        var seen = Set<String>()
+        var perCategory: [String: Int] = [:]
+        for c in comments {
+            let text = cleanComment(c.text)
+            // 入口链接单独收
+            for link in c.links where !seen.contains(link) && (perCategory["入口链接"] ?? 0) < 3 {
+                seen.insert(link)
+                perCategory["入口链接", default: 0] += 1
+                out.append(CommentKey(category: "入口链接", author: c.author, text: link))
+            }
+            if text.isEmpty || text.count > 80 { continue }
+            for (category, pattern) in commentRules {
+                if groups(pattern, in: text) != nil || text.range(of: pattern, options: .regularExpression) != nil {
+                    let key = category + text
+                    if seen.contains(key) || (perCategory[category] ?? 0) >= 3 { break }
+                    seen.insert(key)
+                    perCategory[category, default: 0] += 1
+                    out.append(CommentKey(category: category, author: c.author, text: text))
+                    break
+                }
+            }
+            if out.count >= 10 { break }
+        }
+        return out
+    }
+
+    static func cleanComment(_ raw: String) -> String {
+        var s = raw
+        // 引用回复：只留最后一行自己的话
+        if s.contains("发表于") {
+            s = replace(s, "回复\\s*\\S+\\s*发表于\\s*[\\d-]{10}\\s*[\\d:]{5}", "")
+            let lines = s.components(separatedBy: "\n")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            s = lines.last ?? ""
+        }
+        s = replace(s, "\\s+", " ")
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: " ，,。"))
+    }
+
+    // MARK: - 正则工具
+
+    private static func replace(_ s: String, _ pattern: String, _ template: String) -> String {
+        s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+    }
+
+    private static func groups(_ pattern: String, in s: String) -> [String]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = s as NSString
+        guard let m = regex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        var out: [String] = []
+        for i in 1..<m.numberOfRanges {
+            let r = m.range(at: i)
+            out.append(r.location == NSNotFound ? "" : ns.substring(with: r))
+        }
+        return out
+    }
+}

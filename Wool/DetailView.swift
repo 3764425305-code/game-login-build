@@ -6,6 +6,9 @@ struct ThreadDetail {
     var text: String = ""
     var links: [String] = []
     var images: [String] = []
+    var author: String?
+    var commentKeys: [CommentKey] = []
+    var commentCount: Int = 0
 }
 
 struct DetailView: View {
@@ -22,13 +25,30 @@ struct DetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text(item.title)
-                    .font(.title3.bold())
-                Text(WoolDate.text(item.date))
+                // 抓重点卡片：平台/金额/类型/发帖人/时间
+                let hl = HighlightExtractor.merged(title: item.title, body: detail?.text ?? "")
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        if let amount = hl.amount {
+                            Text(amount)
+                                .font(.system(size: 28, weight: .heavy, design: .rounded))
+                                .foregroundStyle(WoolTheme.gradient)
+                        }
+                        if let platform = hl.platform { keyTag(platform, WoolTheme.orange) }
+                        if let type = hl.type { keyTag(type, WoolTheme.pink) }
+                    }
+                    Text(hl.cleanTitle.isEmpty ? "（无标题）" : hl.cleanTitle)
+                        .font(.title3.bold())
+                    HStack(spacing: 10) {
+                        if let author = detail?.author
+                            ?? UserDefaults.standard.string(forKey: "author_\(item.tid)") {
+                            Label(author, systemImage: "person")
+                        }
+                        Label(WoolDate.text(item.date), systemImage: "clock")
+                    }
                     .font(.caption)
                     .foregroundColor(.secondary)
-
-                linkRow(title: "原帖链接", url: item.originalURL.absoluteString)
+                }
 
                 if loading {
                     HStack(spacing: 8) {
@@ -41,11 +61,33 @@ struct DetailView: View {
                         .foregroundColor(.secondary)
                 } else if let detail {
                     if !detail.text.isEmpty {
-                        sectionTitle("正文")
+                        sectionTitle("楼主正文")
                         Text(detail.text)
                             .font(.body)
                             .textSelection(.enabled)
                     }
+                    sectionTitle("评论重点")
+                    if detail.commentKeys.isEmpty {
+                        Text(detail.commentCount == 0 ? "暂无评论"
+                             : "暂无评论重点（共 \(detail.commentCount) 条评论）")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(detail.commentKeys) { k in
+                            if k.category == "入口链接" {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("\(k.author) 发的入口：").font(.subheadline.bold())
+                                    linkRow(title: nil, url: k.text)
+                                }
+                            } else {
+                                HStack(alignment: .top, spacing: 8) {
+                                    keyTag(k.category, WoolTheme.orange)
+                                    Text("\(k.author)：\(k.text)").font(.subheadline)
+                                }
+                            }
+                        }
+                    }
+                    linkRow(title: "原帖链接", url: item.originalURL.absoluteString)
                     if !detail.links.isEmpty {
                         sectionTitle("活动链接")
                         ForEach(detail.links, id: \.self) { link in
@@ -122,6 +164,16 @@ struct DetailView: View {
         .task { await load() }
     }
 
+    private func keyTag(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.caption.bold())
+            .foregroundColor(color)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(color.opacity(0.12)))
+            .overlay(Capsule().stroke(color.opacity(0.2), lineWidth: 1))
+    }
+
     private func sectionTitle(_ text: String) -> some View {
         HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -184,6 +236,9 @@ struct DetailView: View {
         }
         let parsed = ThreadParser.parse(html: html)
         detail = parsed
+        if let author = parsed.author {
+            UserDefaults.standard.set(author, forKey: "author_\(item.tid)")
+        }
         if !parsed.images.isEmpty {
             qrLinks = await QRDecoder.decode(imageURLs: Array(parsed.images.prefix(4)))
         }
@@ -246,61 +301,87 @@ enum ThreadParser {
         var html = raw
         html = html.replacingOccurrences(of: "<script[\\s\\S]*?</script>", with: " ", options: .regularExpression)
         html = html.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
-        // 帖子审核中：整页只有提示，没有楼主正文
         if html.contains("主题正在审核") || html.contains("主题审核中") {
             detail.text = "帖子审核中，正文暂时看不到，点原帖链接查看。"
             return detail
         }
-        // 只取楼主正文块（第一个 comiis_messages），拿不到就如实提示，不塞整页
-        guard let body = extractOpBody(html) else {
+        let blocks = extractBlocks(html)
+        guard var body = blocks.first else {
             detail.text = "正文解析不到，点原帖链接查看。"
             return detail
         }
+        let authors = extract(
+            pattern: "href=\"home\\.php\\?mod=space&uid=\\d+[^\"]*\"[^>]*>([^<]{1,30})<",
+            in: html).map { $0.trimmingCharacters(in: .whitespaces) }
+        detail.author = authors.first.flatMap { $0.isEmpty ? nil : $0 }
+
+        // 砍掉「更多帖子推荐」之后的一切
+        if let r = body.range(of: "更多帖子推荐") {
+            body = String(body[..<r.lowerBound])
+        }
         detail.links = extract(pattern: "href=\"(https?://[^\"]+)\"", in: body)
             .filter { !$0.contains("51kanong.com") && !$0.contains("kanongyun.com")
-                && !$0.contains("kanongwang.com") }
+                && !$0.contains("kanongwang.com") && !$0.contains("kanongquan.com") }
+        // 正文裸写域名入口（如 hccb.cn/26n）
+        let bodyText = plainText(body)
+        for d in extract(pattern: "(?<![\\w./-])((?:[a-z0-9-]+\\.)+(?:cn|com|net|top|xyz)(?:/\\S*)?)",
+                         in: bodyText) where !d.contains("kanong") {
+            detail.links.append("https://" + d.trimmingCharacters(in: CharacterSet(charactersIn: "。，,")))
+        }
         detail.images = extract(pattern: "<img[^>]+src=\"([^\"]+)\"", in: body)
             .map { $0.hasPrefix("//") ? "https:" + $0 : $0 }
             .filter { $0.hasPrefix("http") && !$0.contains("avatar") && !$0.contains("logo")
-                && !$0.contains("emoji") && !$0.contains("smiley") && !$0.contains("emotion") }
-        detail.text = plainText(body)
+                && !$0.contains("emoji") && !$0.contains("smiley") && !$0.contains("emotion")
+                && !$0.contains("face_") && !$0.contains("/public/") }
+        detail.text = String(bodyText.prefix(600))
         if detail.text.isEmpty {
             detail.text = detail.images.isEmpty
                 ? "楼主没写文字，点原帖链接查看。"
                 : "楼主只发了图片，看下面图片/二维码。"
         }
-        // 去重保序
+        // 评论重点：只抽关键句，不逐条倾倒
+        var comments: [(author: String, text: String, links: [String])] = []
+        for i in 1..<blocks.count {
+            let name = i < authors.count ? authors[i] : "网友"
+            let cLinks = extract(pattern: "href=\"(https?://[^\"]+)\"", in: blocks[i])
+                .filter { !$0.contains("kanong") }
+            comments.append((name, plainText(blocks[i]), cLinks))
+        }
+        detail.commentCount = comments.count
+        detail.commentKeys = HighlightExtractor.commentKeys(comments)
         detail.links = Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links
         detail.images = Array(NSOrderedSet(array: detail.images)) as? [String] ?? detail.images
         return detail
     }
 
-    /// 取第一个楼主正文 div（comiis_messages）的内容，按 div 嵌套配平；兜底 Discuz t_f。
-    private static func extractOpBody(_ html: String) -> String? {
+    /// 所有楼层正文 div（comiis_messages），按 div 嵌套配平；兜底 Discuz t_f。
+    private static func extractBlocks(_ html: String) -> [String] {
         let ns = html as NSString
-        if let openRegex = try? NSRegularExpression(
-            pattern: "<div\\b[^>]*class\\s*=\\s*[\"'][^\"']*comiis_messages[^\"']*[\"'][^>]*>",
+        var out: [String] = []
+        guard let openRegex = try? NSRegularExpression(
+            pattern: "<div\\b[^>]*class\\s*=\\s*[\"''][^\"'']*comiis_messages[^\"'']*[\"''][^>]*>",
             options: [.caseInsensitive]),
-           let open = openRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
-           let tagRegex = try? NSRegularExpression(pattern: "<div\\b[^>]*>|</div>", options: [.caseInsensitive]) {
+              let tagRegex = try? NSRegularExpression(
+                pattern: "<div\\b[^>]*>|</div>", options: [.caseInsensitive]) else { return out }
+        for open in openRegex.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             let start = open.range.location + open.range.length
             var depth = 1
+            var end = ns.length
             for t in tagRegex.matches(in: html, range: NSRange(location: start, length: ns.length - start)) {
                 if ns.substring(with: t.range).hasPrefix("</") { depth -= 1 } else { depth += 1 }
-                if depth == 0 {
-                    return ns.substring(with: NSRange(location: start, length: t.range.location - start))
-                }
+                if depth == 0 { end = t.range.location; break }
             }
-            return ns.substring(from: start)
+            out.append(ns.substring(with: NSRange(location: start, length: end - start)))
         }
-        if let tfRegex = try? NSRegularExpression(
-            pattern: "<td\\b[^>]*class\\s*=\\s*[\"'][^\"']*\\bt_f\\b[^\"']*[\"'][^>]*>([\\s\\S]*?)</td>",
+        if out.isEmpty,
+           let tfRegex = try? NSRegularExpression(
+            pattern: "<td\\b[^>]*class\\s*=\\s*[\"''][^\"'']*\\bt_f\\b[^\"'']*[\"''][^>]*>([\\s\\S]*?)</td>",
             options: [.caseInsensitive]),
            let m = tfRegex.firstMatch(in: html, range: NSRange(location: 0, length: ns.length)),
            m.numberOfRanges > 1 {
-            return ns.substring(with: m.range(at: 1))
+            out.append(ns.substring(with: m.range(at: 1)))
         }
-        return nil
+        return out
     }
 
     private static func extract(pattern: String, in text: String) -> [String] {
@@ -326,7 +407,7 @@ enum ThreadParser {
         // 图标字体实体 &#xe655; 这类直接去掉
         s = s.replacingOccurrences(of: "&#[xX][0-9a-fA-F]+;", with: "", options: .regularExpression)
         s = String(s.unicodeScalars.filter { !(0xE000...0xF8FF).contains($0.value) })
-        let noise: Set<String> = ["导航", "发帖", "菜单", "请登录", "数据加载中", "说点什么吧...", "说点什么吧"]
+        let noise: Set<String> = ["导航", "发帖", "菜单", "请登录", "数据加载中", "说点什么吧...", "说点什么吧", "全部评论", "复制链接", "举报", "更多帖子推荐"]
         let lines = s.components(separatedBy: "\n")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !noise.contains($0) }
@@ -369,8 +450,8 @@ struct PostImageView: View {
     var body: some View {
         Group {
             if let image {
-                if image.size.width >= 20 && image.size.height >= 20 {
-                    let scale = min(1, 320 / max(image.size.height, 1),
+                if image.size.width >= 60 && image.size.height >= 60 {
+                    let scale = min(1, 260 / max(image.size.height, 1),
                                     (UIScreen.main.bounds.width - 64) / max(image.size.width, 1))
                     Image(uiImage: image)
                         .resizable()
