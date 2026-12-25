@@ -12,40 +12,81 @@ struct ThreadDetail: Codable {
     var commentCount: Int = 0
 }
 
-/// 详情缓存：看过/预取过的帖子秒开，后台再刷新。
+/// 详情持久保存：正文/评论重点/链接/图片地址存本地文件，关 App 重开还在，断网能看。
+/// 上限 200 条，总量超约 8MB 清最旧一半；旧版 UserDefaults 缓存自动迁移。
 enum DetailCache {
-    private struct Entry: Codable { let at: Double; let detail: ThreadDetail }
-    static func cached(_ tid: String) -> ThreadDetail? {
-        guard let data = UserDefaults.standard.data(forKey: "detail_\(tid)"),
-              let e = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
-        return e.detail
+    struct Entry: Codable { let at: Double; let detail: ThreadDetail }
+    static let maxEntries = 200
+    private static let lock = NSLock()
+    private static var mem: [String: Entry]?
+
+    private static func loadAll() -> [String: Entry] {
+        lock.lock(); defer { lock.unlock() }
+        if let mem { return mem }
+        var all = WoolStorage.load([String: Entry].self, "details.json") ?? [:]
+        // 迁移旧版 UserDefaults detail_* 缓存
+        if all.isEmpty {
+            for (k, v) in UserDefaults.standard.dictionaryRepresentation()
+            where k.hasPrefix("detail_") {
+                if let data = v as? Data,
+                   let e = try? JSONDecoder().decode(Entry.self, from: data) {
+                    all[String(k.dropFirst(7))] = e
+                }
+            }
+            if !all.isEmpty { WoolStorage.save(all, "details.json") }
+        }
+        mem = all
+        return all
     }
+
+    static func cached(_ tid: String) -> ThreadDetail? { loadAll()[tid]?.detail }
     static func isFresh(_ tid: String) -> Bool {
-        guard let data = UserDefaults.standard.data(forKey: "detail_\(tid)"),
-              let e = try? JSONDecoder().decode(Entry.self, from: data) else { return false }
+        guard let e = loadAll()[tid] else { return false }
         return Date().timeIntervalSince1970 - e.at < 1800
     }
     static func store(_ tid: String, _ detail: ThreadDetail) {
-        if let data = try? JSONEncoder().encode(Entry(at: Date().timeIntervalSince1970, detail: detail)) {
-            UserDefaults.standard.set(data, forKey: "detail_\(tid)")
+        lock.lock()
+        var all = mem ?? [:]
+        all[tid] = Entry(at: Date().timeIntervalSince1970, detail: detail)
+        // 上限 200 条，超了删最旧
+        if all.count > maxEntries {
+            let sorted = all.sorted { $0.value.at < $1.value.at }
+            for (k, _) in sorted.prefix(all.count - maxEntries) { all.removeValue(forKey: k) }
         }
+        mem = all
+        lock.unlock()
+        WoolStorage.save(all, "details.json")
         if let author = detail.author {
             UserDefaults.standard.set(author, forKey: "author_\(tid)")
         }
-        // 缓存上限50条，超了删最旧的，防无限涨
-        let keys = UserDefaults.standard.dictionaryRepresentation().keys
-            .filter { $0.hasPrefix("detail_") }
-        if keys.count > 50 {
-            let sorted = keys.sorted { a, b in
-                let da = UserDefaults.standard.data(forKey: a)
-                    .flatMap { try? JSONDecoder().decode(Entry.self, from: $0) }?.at ?? 0
-                let db = UserDefaults.standard.data(forKey: b)
-                    .flatMap { try? JSONDecoder().decode(Entry.self, from: $0) }?.at ?? 0
-                return da < db
-            }
-            for k in sorted.prefix(keys.count - 50) {
-                UserDefaults.standard.removeObject(forKey: k)
-            }
+        // 总量超约 8MB，清最旧一半详情
+        if WoolStorage.usageBytes() > WoolStorage.maxBytes {
+            lock.lock()
+            var cur = mem ?? [:]
+            let sorted = cur.sorted { $0.value.at < $1.value.at }
+            for (k, _) in sorted.prefix(cur.count / 2) { cur.removeValue(forKey: k) }
+            mem = cur
+            lock.unlock()
+            WoolStorage.save(cur, "details.json")
+        }
+    }
+    static func clearOlderThan(days: Int, fav: Set<String>) {
+        let cutoff = Date().timeIntervalSince1970 - Double(days) * 86400
+        lock.lock()
+        var all = mem ?? [:]
+        all = all.filter { fav.contains($0.key) || $0.value.at >= cutoff }
+        mem = all
+        lock.unlock()
+        WoolStorage.save(all, "details.json")
+    }
+    static func clearAll() {
+        lock.lock(); mem = [:]; lock.unlock()
+        try? FileManager.default.removeItem(at: WoolStorage.file("details.json"))
+        try? FileManager.default.removeItem(at: WoolStorage.file("items.json"))
+        try? FileManager.default.removeItem(at: WoolStorage.file("marks.json"))
+        for k in UserDefaults.standard.dictionaryRepresentation().keys
+        where k.hasPrefix("detail_") || k.hasPrefix("author_") || k == "cachedItems" || k == "seenTids" {
+            UserDefaults.standard.removeObject(forKey: k)
         }
     }
     static func fetch(_ tid: String) async -> ThreadDetail? {

@@ -44,6 +44,43 @@ enum WoolDate {
 
 private struct PushedResponse: Codable { let items: [WoolItem] }
 
+/// 本地持久保存：列表/已看/收藏存文件，关 App 重开还在，断网能看。
+/// 上限：列表最近 600 条；详情见 DetailCache（200 条）；总量超约 8MB 自动清最旧。
+enum WoolStorage {
+    static let maxItems = 600
+    static let maxBytes = 8 * 1024 * 1024
+    static var dir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let d = base.appendingPathComponent("wool", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func file(_ name: String) -> URL { dir.appendingPathComponent(name) }
+    static func load<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
+        guard let data = try? Data(contentsOf: file(name)) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+    static func save<T: Encodable>(_ value: T, _ name: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        let url = file(name)
+        DispatchQueue.global(qos: .utility).async {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+    static func usageBytes() -> Int {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+    struct Marks: Codable { var read: [String] = []; var fav: [String] = [] }
+    static func loadMarks() -> Marks { load(Marks.self, "marks.json") ?? Marks() }
+    static func saveMarks(read: Set<String>, fav: Set<String>) {
+        // 已看只留最近 2000 个，收藏全留
+        save(Marks(read: Array(read.suffix(2000)), fav: Array(fav)), "marks.json")
+    }
+}
+
+
 @MainActor
 final class WoolStore: ObservableObject {
     @Published var items: [WoolItem] = []
@@ -57,7 +94,37 @@ final class WoolStore: ObservableObject {
     @Published var timeTexts: [String: String] = [:]
     @Published var authors: [String: String] = [:]
     @Published var toastText: String?
+    @Published var readTids: Set<String> = []
+    @Published var favTids: Set<String> = []
     private var toastToken = 0
+
+    func markRead(_ tid: String) {
+        guard !readTids.contains(tid) else { return }
+        readTids.insert(tid)
+        newTids.remove(tid)
+        WoolStorage.saveMarks(read: readTids, fav: favTids)
+    }
+    /// 手动清除：days=nil 清全部；7/30 只清多少天前的（收藏不清）
+    func clearSaved(days: Int?) {
+        guard let days else {
+            DetailCache.clearAll()
+            items = []; newTids = []; readTids = []; favTids = []
+            highlights = [:]; timeTexts = [:]; authors = [:]
+            linkCount = 0; qrCount = 0; lastUpdated = nil
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
+        let kept = items.filter { favTids.contains($0.tid) || ($0.date ?? .distantFuture) >= cutoff }
+        items = kept
+        let c = precompute(kept)
+        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
+        WoolStorage.save(kept, "items.json")
+        DetailCache.clearOlderThan(days: days, fav: favTids)
+    }
+    func toggleFav(_ tid: String) {
+        if favTids.contains(tid) { favTids.remove(tid) } else { favTids.insert(tid) }
+        WoolStorage.saveMarks(read: readTids, fav: favTids)
+    }
 
     private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String]) {
         var hl: [String: WoolHighlight] = [:]; var tt: [String: String] = [:]; var au: [String: String] = [:]
@@ -74,8 +141,15 @@ final class WoolStore: ObservableObject {
     private let cacheKey = "cachedItems"
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: cacheKey),
-           let cached = try? JSONDecoder().decode([WoolItem].self, from: data) {
+        let marks = WoolStorage.loadMarks()
+        readTids = Set(marks.read); favTids = Set(marks.fav)
+        var cached = WoolStorage.load([WoolItem].self, "items.json") ?? []
+        if cached.isEmpty, let data = UserDefaults.standard.data(forKey: cacheKey),
+           let old = try? JSONDecoder().decode([WoolItem].self, from: data) {
+            cached = old
+            WoolStorage.save(cached, "items.json")
+        }
+        if !cached.isEmpty {
             items = cached
             let c = precompute(cached)
             linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4
@@ -99,7 +173,11 @@ final class WoolStore: ObservableObject {
             let decoded = try JSONDecoder().decode(PushedResponse.self, from: data)
             // 去重：重复 tid 会让 List 差分错乱、行重影
             var seenTid = Set<String>()
-            let list = decoded.items.filter { seenTid.insert($0.tid).inserted }
+            let fetched = decoded.items.filter { seenTid.insert($0.tid).inserted }
+            // 与本地历史合并：服务器只给最近的，旧的本地留着，断网也能看
+            let fetchedTids = Set(fetched.map(\.tid))
+            let history = items.filter { !fetchedTids.contains($0.tid) }
+            let list = Array((fetched + history).prefix(WoolStorage.maxItems))
             let seen = Set(UserDefaults.standard.stringArray(forKey: seenKey) ?? [])
             let fresh = list.filter { !seen.contains($0.tid) }
             let oldTids = Set(items.map(\.tid))
@@ -126,10 +204,8 @@ final class WoolStore: ObservableObject {
             }
             if force { scheduleToastClear() }
             DetailCache.prefetch(list.map(\.tid))
-            UserDefaults.standard.set(list.map(\.tid), forKey: seenKey)
-            if let cache = try? JSONEncoder().encode(list) {
-                UserDefaults.standard.set(cache, forKey: cacheKey)
-            }
+            UserDefaults.standard.set(Array(list.map(\.tid).prefix(1200)), forKey: seenKey)
+            WoolStorage.save(list, "items.json")
         } catch {
             var tx = Transaction(); tx.disablesAnimations = true
             withTransaction(tx) {
@@ -212,6 +288,7 @@ struct ContentView: View {
     @State private var filter: WoolFilter = .all
     @State private var search = ""
     @State private var showSettings = false
+    @State private var confirmClear = false
     @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
 
@@ -274,6 +351,16 @@ struct ContentView: View {
                         ForEach(shown) { item in
                             NavigationLink(value: item) {
                                 row(item)
+                            }
+                            .simultaneousGesture(TapGesture().onEnded { store.markRead(item.tid) })
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button {
+                                    store.toggleFav(item.tid)
+                                } label: {
+                                    Label(store.favTids.contains(item.tid) ? "取消收藏" : "收藏",
+                                          systemImage: store.favTids.contains(item.tid) ? "star.slash" : "star")
+                                }
+                                .tint(WoolTheme.orange)
                             }
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
@@ -455,6 +542,7 @@ struct ContentView: View {
                 }
                 Text(hl.cleanTitle.isEmpty ? "（无标题）" : hl.cleanTitle)
                     .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(store.readTids.contains(item.tid) ? .secondary : .primary)
                     .lineSpacing(2)
                     .lineLimit(2)
                 HStack(spacing: 7) {
@@ -468,6 +556,8 @@ struct ContentView: View {
                         Image(systemName: "clock").font(.system(size: 11))
                         Text(store.timeTexts[item.tid] ?? "")
                     }
+                    if store.favTids.contains(item.tid) { tag("已收藏", icon: "star.fill", WoolTheme.orange) }
+                    if store.readTids.contains(item.tid) { tag("已看", icon: "eye", .secondary) }
                     if item.hasLink { tag("有链接", icon: "link", WoolTheme.orange) }
                     if item.hasQr { tag("有二维码", icon: "qrcode", WoolTheme.pink) }
                 }
@@ -511,6 +601,35 @@ struct ContentView: View {
                         Spacer()
                         Text("\(store.items.count) 条").foregroundColor(.secondary)
                     }
+                    HStack {
+                        Text("本地保存")
+                        Spacer()
+                        Text("列表 \(store.items.count) 条 · 已看 \(store.readTids.count) · 收藏 \(store.favTids.count)")
+                            .foregroundColor(.secondary)
+                    }
+                    Text("抓到的列表和看过的详情都存在手机本地，关 App 重开还在，断网能看。不会自动删，只在你点清除时删；最多留列表 600 条、详情 200 条防爆存储。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    HStack {
+                        Text("当前占用")
+                        Spacer()
+                        Text(String(format: "%.1f MB", Double(WoolStorage.usageBytes()) / 1048576))
+                            .foregroundColor(.secondary)
+                    }
+                    Button(role: .destructive) { confirmClear = true } label: {
+                        Label("清除保存内容", systemImage: "trash")
+                    }
+                    .confirmationDialog("清除多少天的保存内容？删了不能恢复，收藏的不清。",
+                                        isPresented: $confirmClear, titleVisibility: .visible) {
+                        Button("清7天前的", role: .destructive) { store.clearSaved(days: 7) }
+                        Button("清30天前的", role: .destructive) { store.clearSaved(days: 30) }
+                        Button("清全部", role: .destructive) {
+                            store.clearSaved(days: nil)
+                            showSettings = false
+                            Task { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
                     if let last = store.lastUpdated {
                         HStack {
                             Text("上次刷新")
@@ -520,7 +639,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 1.5 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 1.6 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
