@@ -6,6 +6,7 @@ import Security
 import UniformTypeIdentifiers
 import Vision
 import WebKit
+import UserNotifications
 
 // MARK: - 设计令牌（design-toolkit：间距/圆角/字号成体系，不随手编；
 // apple-design：系统字号层级、SF Symbols、spring 动画、haptics 反馈）
@@ -912,6 +913,40 @@ enum BackupError: LocalizedError {
     }
 }
 
+// 回归活跃通知里逐个号的一行：名字正常色、状态按颜色（已登录绿/没登录红/满3天橙）、天数灰色
+struct ReturnNoticeLine: Codable, Equatable {
+    var accountID: UUID
+    var accountName: String
+    // logged=今天已登录，notLogged=今天还没登录，full=已满3天
+    var state: String
+    var activeDays: Int
+    var statusText: String {
+        switch state {
+        case "logged": return "今天已登录"
+        case "full": return "已满3天"
+        default: return "今天还没登录"
+        }
+    }
+    var daysText: String {
+        state == "notLogged"
+            ? "已活跃\(activeDays)天，还差\(max(0, 3 - activeDays))天"
+            : "已活跃\(activeDays)天"
+    }
+    var plainText: String { "\(accountName) \(statusText)，\(daysText)" }
+}
+
+// 同步时弹的本地通知在 App 前台也要显示横幅，不然同步完什么都看不到
+final class ReturnNoticePresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = ReturnNoticePresenter()
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler:
+            @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
 // 信用分变化通知（App 内）：每天自动查分后和旧分对比，发生变化就存一条，
 // 首页右上角小铃铛红点显示未读数，点开看谁从多少分变到多少分。
 // 没变、第一次查（没有旧分）不存。手动查分不走这里，不打扰。
@@ -926,6 +961,8 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
     var kind: String?
     var oldScore: Int?
     var newScore: Int?
+    // 回归活跃通知逐号明细：可选，旧数据没有时照常解码
+    var returnLines: [ReturnNoticeLine]?
     var date: Date = Date()
     var isRead: Bool = false
 
@@ -933,6 +970,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         switch kind {
         case "creditExpired": return "\(accountName)信用分接口已失效"
         case "gameExpired": return "\(accountName)游戏查询接口已失效"
+        case "returnActivity": return "回归活跃通知"
         default: return "\(accountName)信用分发生变化"
         }
     }
@@ -940,6 +978,8 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         switch kind {
         case "creditExpired": return "请重新扫码授权"
         case "gameExpired": return "请重新对接"
+        case "returnActivity":
+            return (returnLines ?? []).map(\.plainText).joined(separator: "\n")
         default: return "\(oldScore ?? 0) → \(newScore ?? 0)"
         }
     }
@@ -1021,6 +1061,69 @@ final class AppStore: ObservableObject {
             at: 0)
         if creditNotices.count > 100 {
             creditNotices.removeLast(creditNotices.count - 100)
+        }
+    }
+
+    // 回归活跃通知（用户2026-12-27定）：不是定时提醒，是同步完成后刷新。
+    // 所有打了回归标签的号逐个列明：今天已登录/还没登录/已满3天、已活跃几天。
+    // 列表里只保留一条，同步刷新更新同一条，不每次同步新增一条刷屏；
+    // 内容没变不重新标未读。有号今天没登录时弹一次本地通知，
+    // 当天同内容不重复弹；全部登录/满3天只更新列表不弹，不打扰。
+    func refreshReturnActivityNotice() {
+        pruneOldNotices()
+        let today = WeChatAccount.dayKey(Date())
+        let lines: [ReturnNoticeLine] = accounts.filter(\.hasReturnTag).map { account in
+            let count = account.returnActiveDayCount
+            let loggedToday = (account.returnActiveDays ?? []).contains(today)
+                && (account.returnActivityStartDay.map { today >= $0 } ?? false)
+            let state = count >= 3 ? "full" : (loggedToday ? "logged" : "notLogged")
+            return ReturnNoticeLine(accountID: account.id,
+                                    accountName: account.name,
+                                    state: state,
+                                    activeDays: min(count, 3))
+        }
+        guard !lines.isEmpty else {
+            // 没回归标签的号了，旧的回归通知一并去掉
+            if creditNotices.contains(where: { $0.kind == "returnActivity" }) {
+                creditNotices.removeAll { $0.kind == "returnActivity" }
+            }
+            return
+        }
+        let changed = creditNotices.first(where: { $0.kind == "returnActivity" })?
+            .returnLines != lines
+        var notice = CreditChangeNotice(
+            accountID: lines[0].accountID, accountName: "回归活跃",
+            kind: "returnActivity", returnLines: lines)
+        if !changed,
+           let old = creditNotices.first(where: { $0.kind == "returnActivity" }) {
+            notice.id = old.id
+            notice.isRead = old.isRead
+            notice.date = old.date
+        }
+        creditNotices.removeAll { $0.kind == "returnActivity" }
+        creditNotices.insert(notice, at: 0)
+        if creditNotices.count > 100 {
+            creditNotices.removeLast(creditNotices.count - 100)
+        }
+        // 有号今天没登录才弹本地通知；当天同内容只弹一次
+        guard lines.contains(where: { $0.state == "notLogged" }) else { return }
+        let body = lines.map(\.plainText).joined(separator: "\n")
+        let signature = today + "|" + body
+        let key = "wechatGame.returnNoticePushed.v1"
+        guard UserDefaults.standard.string(forKey: key) != signature else { return }
+        UserDefaults.standard.set(signature, forKey: key)
+        let center = UNUserNotificationCenter.current()
+        center.delegate = ReturnNoticePresenter.shared
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "回归活跃通知"
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "returnActivity." + today,
+                content: content, trigger: nil)
+            center.add(request) { _ in }
         }
     }
 
@@ -2038,7 +2141,8 @@ final class AppStore: ObservableObject {
     @MainActor
     func applyCKSelection(accountID: UUID,
                           selected: [CKSyncCandidate],
-                          unregisteredGameIDs: Set<UUID> = [])
+                          unregisteredGameIDs: Set<UUID> = [],
+                          refreshReturnNotice: Bool = true)
         -> (updated: Int, added: Int, unregistered: Int) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else {
             return (0, 0, 0)
@@ -2097,6 +2201,8 @@ final class AppStore: ObservableObject {
         for entry in returnLoginDates {
             noteReturnActiveDay(accountIndex: a, game: entry.game, loginDate: entry.date)
         }
+        // 单号同步完成刷新回归通知；一键同步时由 syncAllCK 最后统一刷新一次
+        if refreshReturnNotice { refreshReturnActivityNotice() }
         return (updated, added,
                 account.games.filter(\.isNotRegistered).count)
     }
@@ -2105,20 +2211,24 @@ final class AppStore: ObservableObject {
     // 接口查不到的已添加游戏同样标没注册。
     // 确认是游戏接口失效（不是网络问题）时存一条失效通知
     @MainActor
-    func syncCK(accountID: UUID) async throws
+    func syncCK(accountID: UUID, refreshReturnNotice: Bool = true) async throws
         -> (updated: Int, unregistered: Int, dnfExactError: String?) {
         do {
-            return try await syncCKInner(accountID: accountID)
+            return try await syncCKInner(accountID: accountID,
+                                         refreshReturnNotice: refreshReturnNotice)
         } catch let error as CKError {
             if case .expired = error {
                 addExpiredNotice(accountID: accountID, kind: "gameExpired")
             }
+            // 同步失败也刷新回归通知：没登录的号照样列出来提醒
+            if refreshReturnNotice { refreshReturnActivityNotice() }
             throw error
         }
     }
 
     @MainActor
-    private func syncCKInner(accountID: UUID) async throws
+    private func syncCKInner(accountID: UUID,
+                             refreshReturnNotice: Bool = true) async throws
         -> (updated: Int, unregistered: Int, dnfExactError: String?) {
         let result = try await fetchCKCandidates(accountID: accountID)
         // 接口一条都没返回多半是 CK 失效，不清旧标记、也不标全部没注册
@@ -2128,7 +2238,8 @@ final class AppStore: ObservableObject {
         let applied = applyCKSelection(
             accountID: accountID,
             selected: result.candidates.filter { $0.existingGameID != nil },
-            unregisteredGameIDs: result.unregisteredGameIDs)
+            unregisteredGameIDs: result.unregisteredGameIDs,
+            refreshReturnNotice: refreshReturnNotice)
         return (applied.updated, applied.unregistered, result.dnfExactError)
     }
 
@@ -2167,7 +2278,8 @@ final class AppStore: ObservableObject {
                         var dnfError: String?
                         if target.game {
                             do {
-                                let result = try await syncCK(accountID: target.id)
+                                let result = try await syncCK(accountID: target.id,
+                                                          refreshReturnNotice: false)
                                 upd = result.updated
                                 unreg = result.unregistered
                                 if let e = result.dnfExactError {
@@ -2199,6 +2311,8 @@ final class AppStore: ObservableObject {
                 if let d = r.dnf { dnfExactErrors.append(d) }
             }
         }
+        // 一键同步全部完成后统一刷新一次回归通知，不逐个号刷
+        refreshReturnActivityNotice()
         return (ok, updated, unregistered, failed, dnfExactErrors)
     }
 
@@ -3430,6 +3544,57 @@ struct CreditNoticeListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(store.creditNotices) { notice in
+                        if notice.kind == "returnActivity",
+                           let lines = notice.returnLines, !lines.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text(notice.title)
+                                        .font(.body.weight(.semibold))
+                                    Spacer()
+                                    Text(notice.date,
+                                         format: .dateTime.month().day().hour().minute())
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                    if unreadIDs.contains(notice.id) {
+                                        Circle().fill(Color.red)
+                                            .frame(width: 8, height: 8)
+                                    }
+                                }
+                                ForEach(lines, id: \.accountID) { line in
+                                    HStack(spacing: Tokens.spaceM) {
+                                        if let account = store.account(line.accountID) {
+                                            AvatarView(account: account, size: 44)
+                                        } else {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(Color.secondary.opacity(0.15))
+                                                    .frame(width: 44, height: 44)
+                                                Text(String(line.accountName.prefix(1)))
+                                                    .font(.body.weight(.semibold))
+                                                    .foregroundColor(.secondary)
+                                            }
+                                        }
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(line.accountName)
+                                                .font(.body.weight(.semibold))
+                                                .lineLimit(1)
+                                            Text(line.statusText)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundColor(
+                                                    line.state == "logged" ? .green
+                                                    : line.state == "full" ? .orange
+                                                    : .red)
+                                        }
+                                        Spacer()
+                                        Text(line.daysText)
+                                            .font(.subheadline)
+                                            .foregroundColor(.secondary)
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        } else {
                         HStack(spacing: Tokens.spaceM) {
                             if let account = store.account(notice.accountID) {
                                 AvatarView(account: account, size: 44)
@@ -3466,6 +3631,7 @@ struct CreditNoticeListView: View {
                             }
                         }
                         .padding(.vertical, 2)
+                        }
                     }
                     .listStyle(.insetGrouped)
                 }
