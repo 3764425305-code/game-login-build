@@ -913,7 +913,8 @@ enum BackupError: LocalizedError {
     }
 }
 
-// 回归活跃通知里逐个号的一行：名字正常色、状态按颜色（已登录绿/没登录红/满3天橙）、天数灰色
+// 回归活跃通知里逐个号的一行：名字正常色、状态按颜色（已登录绿/没登录红/满3天橙）；
+// 天数文字灰色，只有已活跃天数的阿拉伯数字变颜色且大一号粗体（1蓝/2橙/3绿，0灰）
 struct ReturnNoticeLine: Codable, Equatable {
     var accountID: UUID
     var accountName: String
@@ -931,6 +932,20 @@ struct ReturnNoticeLine: Codable, Equatable {
         state == "notLogged"
             ? "已活跃\(activeDays)天，还差\(max(0, 3 - activeDays))天"
             : "已活跃\(activeDays)天"
+    }
+    // 数字后面那截灰色文字：「还差X天」里的数字也保持灰色，只有已活跃天数变色
+    var daysSuffixText: String {
+        state == "notLogged"
+            ? "天，还差\(max(0, 3 - activeDays))天"
+            : "天"
+    }
+    var daysNumberColor: Color {
+        switch activeDays {
+        case 1: return .blue
+        case 2: return .orange
+        case 3...: return .green
+        default: return .secondary
+        }
     }
     var plainText: String { "\(accountName) \(statusText)，\(daysText)" }
 }
@@ -3586,9 +3601,17 @@ struct CreditNoticeListView: View {
                                                     : .red)
                                         }
                                         Spacer()
-                                        Text(line.daysText)
-                                            .font(.subheadline)
-                                            .foregroundColor(.secondary)
+                                        // 天数文字灰色，只有已活跃的阿拉伯数字变颜色、大一号粗体
+                                        // 每段各自设字号颜色，外层不再统一设，免得盖掉数字的大字
+                                        (Text("已活跃")
+                                                .font(.subheadline)
+                                                .foregroundColor(.secondary)
+                                            + Text("\(line.activeDays)")
+                                                .font(.body.weight(.bold))
+                                                .foregroundColor(line.daysNumberColor)
+                                            + Text(line.daysSuffixText)
+                                                .font(.subheadline)
+                                                .foregroundColor(.secondary))
                                             .multilineTextAlignment(.trailing)
                                     }
                                 }
