@@ -138,6 +138,18 @@ enum DetailCache {
             UserDefaults.standard.removeObject(forKey: k)
         }
     }
+    /// 列表下拉刷新后：已缓存详情全部标记过期（不清数据），下次点进重新拉最新评论
+    static func markAllStale() {
+        migrateIfNeeded()
+        lock.lock()
+        for (tid, e) in mem { mem[tid] = Entry(at: 0, detail: e.detail) }
+        lock.unlock()
+        let old = Date().addingTimeInterval(-3600)
+        let fm = FileManager.default
+        for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+            try? fm.setAttributes([.modificationDate: old], ofItemAtPath: f.path)
+        }
+    }
     /// 切后台释放：内存详情清空（磁盘保存不受影响）
     static func releaseMemory() {
         lock.lock(); mem = [:]; memOrder = []; lock.unlock()
@@ -392,7 +404,7 @@ struct DetailView: View {
             if let commentMsg {
                 Text(commentMsg)
                     .font(.footnote)
-                    .foregroundColor(commentMsg == "评论成功" ? .green : .red)
+                    .foregroundColor(commentMsg.hasPrefix("评论成功") ? .green : .red)
             }
             HStack(spacing: 10) {
                 TextField("写评论…", text: $commentText, axis: .vertical)
@@ -439,12 +451,45 @@ struct DetailView: View {
         commentSending = true
         commentMsg = nil
         let fail = await KanongComment.post(tid: item.tid, content: text, cookie: cookie)
-        commentSending = false
         if let fail {
+            commentSending = false
             commentMsg = fail
-        } else {
-            commentText = ""
+            return
+        }
+        // 成功：先把自己刚发的加进本地列表马上显示（中转有缓存，拉回的可能还是旧的），
+        // 再强制拉一遍最新详情；拉回的条数不少于本地才替换，旧的就不覆盖。
+        commentText = ""
+        commentMsg = "评论成功，正在刷新…"
+        var optimistic = detail
+        if var d = detail {
+            var list = d.comments ?? []
+            if list.last?.text != text {
+                list.append(PostComment(
+                    author: "我（刚发）", text: text,
+                    category: HighlightExtractor.classifyComment(text: text, links: [])))
+                d.comments = list
+                d.commentTotal = max(d.commentTotal ?? 0, list.count)
+                d.commentCount = d.commentTotal ?? list.count
+            }
+            optimistic = d
+            detail = d
+            DetailCache.store(item.tid, d)
+        }
+        let fresh = await DetailCache.fetch(item.tid)
+        commentSending = false
+        if let fresh {
+            let freshCount = fresh.comments?.count ?? 0
+            let localCount = optimistic?.comments?.count ?? 0
+            if freshCount >= localCount {
+                detail = fresh
+                await decodeQR(fresh)
+            } else if let optimistic {
+                // 中转缓存还是旧的，保留本地刚发的，别被旧数据覆盖
+                DetailCache.store(item.tid, optimistic)
+            }
             commentMsg = "评论成功"
+        } else {
+            commentMsg = "评论成功，刷新失败，稍后重进看看"
         }
     }
 

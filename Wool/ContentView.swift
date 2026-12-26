@@ -230,6 +230,8 @@ final class WoolStore: ObservableObject {
                 Self.notify(fresh)
             }
             lastRefreshAt = Date()
+            // 手动下拉刷新：已缓存详情标记过期，下次点进拉最新评论（不逐个拉，省流量）
+            if force { DetailCache.markAllStale() }
             let changed = list.map(\.tid) != items.map(\.tid)
             let c = changed ? precompute(list) : nil
             // 所有状态一次无动画提交，避免多次重绘导致列表重影/跳动
@@ -915,7 +917,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 3.5 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.6 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
