@@ -5547,7 +5547,6 @@ struct EditSpeedProfileView: View {
 // 只在打了回归标签的账号详情 QQ飞车 行下面显示，简洁不乱
 struct ReturnActivityView: View {
     var activeCount: Int
-    var onEditProfile: (() -> Void)? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.spaceXS) {
             HStack(spacing: Tokens.spaceS) {
@@ -5557,18 +5556,6 @@ struct ReturnActivityView: View {
                     .foregroundColor(activeCount >= 3
                                      ? Color(red: 0.18, green: 0.80, blue: 0.44)
                                      : CustomTagChip.color("pink"))
-                if let onEditProfile {
-                    Spacer()
-                    Button {
-                        Haptics.tap()
-                        onEditProfile()
-                    } label: {
-                        Label("填区服/游戏名", systemImage: "pencil")
-                            .font(.caption.bold())
-                            .foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
             }
             HStack(alignment: .top, spacing: 0) {
                 ForEach(1...3, id: \.self) { day in
@@ -6296,8 +6283,7 @@ struct AccountDetailView: View {
             gameRow(item)
             // 只有打了回归标签的账号，QQ飞车 下面才显示活跃天数
             if item.isQQSpeed, let account, account.hasReturnTag {
-                ReturnActivityView(activeCount: account.returnActiveDayCount,
-                                   onEditProfile: { speedProfileGame = item })
+                ReturnActivityView(activeCount: account.returnActiveDayCount)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
