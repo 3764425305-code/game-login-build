@@ -3653,7 +3653,8 @@ struct CreditNoticeListView: View {
                                                     : line.state == "full" ? .orange
                                                     : .red)
                                         }
-                                        Spacer()
+                                        .layoutPriority(1)
+                                        Spacer(minLength: Tokens.spaceS)
                                         // 天数文字灰色，只有已活跃的阿拉伯数字变颜色、大一号粗体
                                         // 每段各自设字号颜色，外层不再统一设，免得盖掉数字的大字
                                         (Text("已活跃")
@@ -3666,6 +3667,7 @@ struct CreditNoticeListView: View {
                                                 .font(.subheadline)
                                                 .foregroundColor(.secondary))
                                             .multilineTextAlignment(.trailing)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                 }
                             }
@@ -5197,13 +5199,13 @@ struct GameSearchDetailView: View {
                     if let tag = account.visibleCustomTag {
                         CustomTagChip(text: tag, colorName: account.customTagColor)
                     }
-                    if game.isQQSpeed, let nick = game.visibleGameNickname {
-                        Text(nick)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+                }
+                if game.isQQSpeed, let nick = game.visibleGameNickname {
+                    Text(nick)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             Spacer()
@@ -5547,7 +5549,7 @@ struct ReturnActivityView: View {
     var activeCount: Int
     var onEditProfile: (() -> Void)? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: Tokens.spaceS) {
+        VStack(alignment: .leading, spacing: Tokens.spaceXS) {
             HStack(spacing: Tokens.spaceS) {
                 Text("回归活动").font(.subheadline.bold())
                 Text(activeCount >= 3 ? "已满3天" : "已活跃 \(activeCount) 天")
@@ -5568,9 +5570,9 @@ struct ReturnActivityView: View {
                     .buttonStyle(.plain)
                 }
             }
-            HStack(spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
                 ForEach(1...3, id: \.self) { day in
-                    VStack(spacing: 4) {
+                    VStack(spacing: 3) {
                         Text("活跃\(day)天")
                             .font(.caption).foregroundColor(.secondary)
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -5578,27 +5580,28 @@ struct ReturnActivityView: View {
                             if activeCount >= day {
                                 Circle().fill(Color(red: 0.18, green: 0.80, blue: 0.44))
                                 Image(systemName: "checkmark")
-                                    .font(.caption.bold()).foregroundColor(.white)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(.white)
                             } else {
-                                Circle().stroke(Color.secondary.opacity(0.45), lineWidth: 2)
+                                Circle().stroke(Color.secondary.opacity(0.45), lineWidth: 1.5)
                             }
                         }
-                        .frame(width: 28, height: 28)
+                        .frame(width: 18, height: 18)
                     }
                     if day < 3 {
                         Rectangle()
                             .fill(activeCount > day
                                   ? Color(red: 0.18, green: 0.80, blue: 0.44)
                                   : Color.secondary.opacity(0.25))
-                            .frame(height: 3)
-                            .padding(.top, 18)
+                            .frame(height: 2)
+                            .padding(.top, 27)
                     }
                 }
             }
         }
         .padding(.leading, 56 + Tokens.spaceM)
-        .padding(.top, Tokens.spaceS)
-        .padding(.bottom, Tokens.spaceM)
+        .padding(.top, Tokens.spaceXS)
+        .padding(.bottom, Tokens.spaceS)
         .accessibilityLabel("回归活动，已活跃 \(activeCount) 天")
     }
 }
@@ -5781,12 +5784,15 @@ struct RecentGamesView: View {
                                                 .foregroundColor(.secondary)
                                                 .lineLimit(1)
                                                 .truncationMode(.tail)
+                                                .minimumScaleFactor(0.85)
+                                                .layoutPriority(1)
                                         }
                                     }
                                 }
                                 Spacer()
                                 Text(entry.dayText).font(.subheadline)
                                     .foregroundColor(.secondary).lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             .frame(minHeight: 60)
                         }
@@ -6393,6 +6399,13 @@ struct AccountDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipped()
+                // 游戏名单独一排完整显示，不和时间挤一行被截断（长了才截断）
+                if item.isQQSpeed, let nick = item.visibleGameNickname {
+                    Text(nick)
+                        .font(.footnote).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Button { editingGame = item } label: {
                     // 天数+日期固定一排：都不截断、不换行，长天数（如488天）靠缩小字号适配
                     HStack(spacing: Tokens.spaceS) {
@@ -6406,11 +6419,6 @@ struct AccountDetailView: View {
                             Text(dateText(item.lastLogin))
                                 .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                                 .lineLimit(1)
-                        }
-                        if item.isQQSpeed, let nick = item.visibleGameNickname {
-                            Text(nick)
-                                .font(.footnote).foregroundColor(.secondary)
-                                .lineLimit(1).truncationMode(.tail)
                         }
                         Image(systemName: "pencil").font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: true, vertical: false)
@@ -6496,7 +6504,10 @@ struct AccountDetailView: View {
             .layoutPriority(2)
             .accessibilityLabel(recordedToday ? "\(item.name) 今天已记录" : "记录 \(item.name) 今天登录")
         }
-        .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72, alignment: .center)
+        .frame(maxWidth: .infinity,
+               minHeight: item.visibleGameNickname != nil && item.isQQSpeed ? 88 : 72,
+               maxHeight: item.visibleGameNickname != nil && item.isQQSpeed ? 88 : 72,
+               alignment: .center)
         .clipped()
     }
 
