@@ -240,7 +240,7 @@ struct DetailView: View {
                             linkRow(title: link.hasPrefix("#小程序") ? "小程序" : nil, url: link)
                         }
                     }
-                    // 完整评论列表：重点（含领取条件，行内小标签区分）/正常评论两组，组标题带条数
+                    // 完整评论列表：实测结果/领取条件/正常评论三组，组标题带各自条数
                     if let comments = detail.comments {
                         let total = detail.commentTotal ?? comments.count
                         sectionTitle(total > comments.count
@@ -249,10 +249,10 @@ struct DetailView: View {
                         if comments.isEmpty {
                             Text("暂无评论").font(.footnote).foregroundColor(.secondary)
                         } else {
-                            ForEach(["重点", "正常评论"], id: \.self) { cat in
-                                let group = cat == "重点"
-                                    ? comments.filter { $0.category != "正常评论" }
-                                    : comments.filter { $0.category == "正常评论" }
+                            ForEach(["实测结果", "领取条件", "正常评论"], id: \.self) { cat in
+                                let group = comments.filter {
+                                    HighlightExtractor.normalizeCategory(text: $0.text, category: $0.category) == cat
+                                }
                                 if !group.isEmpty {
                                     HStack(spacing: 8) {
                                         keyTag(cat, cat == "正常评论" ? WoolTheme.pink : WoolTheme.orange)
@@ -263,8 +263,8 @@ struct DetailView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 8) {
                                                 Text(c.author).font(.subheadline.bold())
-                                                if cat == "重点" {
-                                                    keyTag(c.category, WoolTheme.orange)
+                                                if cat != "正常评论" {
+                                                    keyTag(cat, WoolTheme.orange)
                                                 }
                                             }
                                             Text(c.text.isEmpty ? "（图片评论）" : c.text)
@@ -287,7 +287,7 @@ struct DetailView: View {
                         Text("正在补全评论内容…").font(.footnote).foregroundColor(.secondary)
                         ForEach(detail.commentKeys.filter { $0.category != "入口链接" }) { k in
                             HStack(alignment: .top, spacing: 8) {
-                                keyTag(k.category, WoolTheme.orange)
+                                keyTag(HighlightExtractor.normalizeCategory(text: k.text, category: k.category), WoolTheme.orange)
                                 Text("\(k.author)：\(k.text)").font(.subheadline)
                             }
                         }

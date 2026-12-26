@@ -16,7 +16,7 @@ struct CommentKey: Identifiable, Codable {
     var id: String { category + author + text }
 }
 
-/// 一条完整评论（详情页全列表用），category 为小标签：领取条件/重点/正常评论（展示时前两类同进重点组）
+/// 一条完整评论（详情页全列表用），category 为分组：实测结果/领取条件/正常评论
 struct PostComment: Codable {
     let author: String
     let text: String
@@ -226,10 +226,10 @@ enum HighlightExtractor {
     // MARK: - 评论重点
 
     private static let commentRules: [(String, String)] = [
-        ("失效/拉闸", "反申请|扣回|拉闸|失效|领完|没了|结束了|已结束|别试了|黄了"),
+        ("实测结果", "反申请|扣回|拉闸|失效|领完|没了|结束了|已结束|别试了|黄了"),
         ("领取条件", "特邀|受邀|上海卡|浙江|宁波卡|本地|线下|电子卡|二类|新人|首绑|实名|开通|绑定|需要|得去|要本金|本金|上限|非柜"),
         ("实测结果", "已领|领到|到账|拿下|成功|感谢|拉出来|优惠了|没次数|完成不了|不给|不行|没有|没这个|三笔|秒领|秒到"),
-        ("入口", "入口|小程序|链接发|搜")
+        ("领取条件", "入口|小程序|链接发|搜")
     ]
 
     /// comments: (评论人, 评论原文)；只留重点句，不逐条倾倒
@@ -261,19 +261,37 @@ enum HighlightExtractor {
         return out
     }
 
-    // 评论分类小标签：领取条件（怎么领/入口/资格/步骤/限制）优先，其次重点
-    // （金额/到账/实测/反申请/坑/截止等），展示时两类同进重点组，其余正常评论。
-    private static let conditionPattern =
-        "入口|小程序|链接|代码|怎么领|如何领|领取|领法|步骤|路径|搜|搜索|资格|特邀|受邀|邀请|新人|新户|首绑|首充|实名|绑定|开通|激活|申请|参加|报名|提交|需要|得去|要去|线下|柜台|网点|本地|地区|不含|不包括|除外|实体卡|二类|一类|电子卡|本金|上限|非柜|限制|条件|门槛|仅限|只限|专享|客户|持有|名下|社保卡|进不去|参加不了|能玩|能参加|可以参加"
-    private static let keyPattern =
-        "反申请|扣回|拉闸|失效|领完|没了|结束|截止|到期|过期|到账|已领|领到|拿下|成功|失败|不行|不给|没有|没次数|完成不了|秒领|秒到|感谢|谢谢|中奖|没中|保底|拉黑|黑名单|坑|注意|小心|别|不要|立减|红包|券|毛|元|块|人人|数币|支付|明天|后天|今天|今晚|早上|马上|\\d+\\s*(元|毛|块)|\\d+号"
+    // 评论三组分类：实测结果（到账/抽中/感谢多少/谢谢参与/反申请/拉黑/坑等实际结果）、
+    // 领取条件（资格/入口/特邀/代码/能不能玩/地区卡种限制/步骤）、正常评论（其余）。
+    // 一条只进一组；实测与领取都命中时按主旨判：问入口/代码/能不能的归领取条件，其余归实测结果。
+    private static let conditionPattern = "入口|小程序|链接|代码|怎么领|如何领|领法|步骤|路径|搜|搜索|资格|特邀|受邀|邀请|新人|新户|首绑|首充|实名|绑定|开通|激活|申请|参加|报名|提交|需要|得去|要去|线下|柜台|网点|本地|地区|不含|不包括|除外|实体卡|二类|一类|电子卡|本金|上限|非柜|限制|条件|门槛|仅限|只限|专享|客户|持有|名下|社保卡|进不去|参加不了|能玩|能参加|可以参加|数币支付|支付|领取"
+    private static let resultPattern = "反申请|扣回|拉闸|失效|领完|没次数|完成不了|秒领|秒到|到账|已领|领到|拿下|成功|失败|中奖|没中|谢谢参与|保底|拉黑|黑名单|感谢|谢谢|实测|到手|抽中|中了|黄了|没了|结束了|已结束|别试了"
+    private static let resultWeakPattern = "结束|截止|到期|过期|不行|不给|没有|坑|注意|小心|别|不要|立减|红包|券|毛|元|块|人人|明天|后天|今天|今晚|早上|马上|干过|干了|搞定|\\d+\\s*(元|毛|块)|\\d+号"
+    private static let conditionAskPattern = "代码|入口|链接|怎么|如何|能不能|要不要|吗"
 
     static func classifyComment(text: String, links: [String]) -> String {
         if !links.isEmpty { return "领取条件" }
         let t = cleanComment(text)
-        if t.range(of: conditionPattern, options: .regularExpression) != nil { return "领取条件" }
-        if t.range(of: keyPattern, options: .regularExpression) != nil { return "重点" }
+        let isCondition = t.range(of: conditionPattern, options: .regularExpression) != nil
+        let isResult = t.range(of: resultPattern, options: .regularExpression) != nil
+        if isCondition && isResult {
+            return t.range(of: conditionAskPattern, options: .regularExpression) != nil
+                ? "领取条件" : "实测结果"
+        }
+        if isCondition { return "领取条件" }
+        if isResult { return "实测结果" }
+        if t.range(of: resultWeakPattern, options: .regularExpression) != nil { return "实测结果" }
         return "正常评论"
+    }
+
+    /// 旧缓存分类归一：旧「重点」按新规则重分，旧标签映射到三组
+    static func normalizeCategory(text: String, category: String) -> String {
+        switch category {
+        case "实测结果", "领取条件", "正常评论": return category
+        case "失效/拉闸": return "实测结果"
+        case "入口", "入口链接": return "领取条件"
+        default: return classifyComment(text: text, links: [])
+        }
     }
 
     static func cleanComment(_ raw: String) -> String {
