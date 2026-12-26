@@ -5444,11 +5444,11 @@ struct CustomTagChip: View {
     }
 }
 
-// 区服胶囊：苹果区灰、安卓区绿、自填区服（如微信106区）蓝
+// 区服胶囊：苹果区粉、安卓区绿、自填区服（如微信106区）蓝
 struct ZoneChip: View {
     var text: String
     static func color(_ zone: String) -> Color {
-        if zone.contains("苹果") { return Color(red: 0.35, green: 0.35, blue: 0.40) }
+        if zone.contains("苹果") { return Color(red: 1.0, green: 0.361, blue: 0.620) }
         if zone.contains("安卓") { return Color(red: 0.24, green: 0.75, blue: 0.42) }
         return Color(red: 0.24, green: 0.63, blue: 1.0)
     }
