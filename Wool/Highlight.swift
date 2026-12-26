@@ -16,6 +16,13 @@ struct CommentKey: Identifiable, Codable {
     var id: String { category + author + text }
 }
 
+/// 一条完整评论（详情页全列表用），category 为小标签：领取条件/重点/正常评论（展示时前两类同进重点组）
+struct PostComment: Codable {
+    let author: String
+    let text: String
+    let category: String
+}
+
 enum HighlightExtractor {
     private static var cache: [String: WoolHighlight] = [:]
     private static var regexCache: [String: NSRegularExpression] = [:]
@@ -252,6 +259,21 @@ enum HighlightExtractor {
             if out.count >= 10 { break }
         }
         return out
+    }
+
+    // 评论分类小标签：领取条件（怎么领/入口/资格/步骤/限制）优先，其次重点
+    // （金额/到账/实测/反申请/坑/截止等），展示时两类同进重点组，其余正常评论。
+    private static let conditionPattern =
+        "入口|小程序|链接|代码|怎么领|如何领|领取|领法|步骤|路径|搜|搜索|资格|特邀|受邀|邀请|新人|新户|首绑|首充|实名|绑定|开通|激活|申请|参加|报名|提交|需要|得去|要去|线下|柜台|网点|本地|地区|不含|不包括|除外|实体卡|二类|一类|电子卡|本金|上限|非柜|限制|条件|门槛|仅限|只限|专享|客户|持有|名下|社保卡|进不去|参加不了|能玩|能参加|可以参加"
+    private static let keyPattern =
+        "反申请|扣回|拉闸|失效|领完|没了|结束|截止|到期|过期|到账|已领|领到|拿下|成功|失败|不行|不给|没有|没次数|完成不了|秒领|秒到|感谢|谢谢|中奖|没中|保底|拉黑|黑名单|坑|注意|小心|别|不要|立减|红包|券|毛|元|块|人人|数币|支付|明天|后天|今天|今晚|早上|马上|\\d+\\s*(元|毛|块)|\\d+号"
+
+    static func classifyComment(text: String, links: [String]) -> String {
+        if !links.isEmpty { return "领取条件" }
+        let t = cleanComment(text)
+        if t.range(of: conditionPattern, options: .regularExpression) != nil { return "领取条件" }
+        if t.range(of: keyPattern, options: .regularExpression) != nil { return "重点" }
+        return "正常评论"
     }
 
     static func cleanComment(_ raw: String) -> String {

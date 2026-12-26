@@ -10,6 +10,10 @@ struct ThreadDetail: Codable {
     var author: String?
     var commentKeys: [CommentKey] = []
     var commentCount: Int = 0
+    /// 完整评论列表（旧缓存没有此字段为 nil，打开时自动刷新补上）
+    var comments: [PostComment]?
+    /// 原帖评论总数（全部评论 N），解析不到为 nil
+    var commentTotal: Int?
 }
 
 /// 详情持久保存：正文/评论重点/链接/图片地址存本地文件，关 App 重开还在，断网能看。
@@ -236,24 +240,55 @@ struct DetailView: View {
                             linkRow(title: link.hasPrefix("#小程序") ? "小程序" : nil, url: link)
                         }
                     }
-                    sectionTitle("评论重点")
-                    if detail.commentKeys.isEmpty {
-                        Text(detail.commentCount == 0 ? "暂无评论"
-                             : "暂无评论重点（共 \(detail.commentCount) 条评论）")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
+                    // 完整评论列表：重点（含领取条件，行内小标签区分）/正常评论两组，组标题带条数
+                    if let comments = detail.comments {
+                        let total = detail.commentTotal ?? comments.count
+                        sectionTitle(total > comments.count
+                            ? "评论（共 \(total) 条，已显示 \(comments.count) 条）"
+                            : "评论（共 \(total) 条）")
+                        if comments.isEmpty {
+                            Text("暂无评论").font(.footnote).foregroundColor(.secondary)
+                        } else {
+                            ForEach(["重点", "正常评论"], id: \.self) { cat in
+                                let group = cat == "重点"
+                                    ? comments.filter { $0.category != "正常评论" }
+                                    : comments.filter { $0.category == "正常评论" }
+                                if !group.isEmpty {
+                                    HStack(spacing: 8) {
+                                        keyTag(cat, cat == "正常评论" ? WoolTheme.pink : WoolTheme.orange)
+                                        Text("\(group.count) 条")
+                                            .font(.caption).foregroundColor(.secondary)
+                                    }
+                                    ForEach(Array(group.enumerated()), id: \.offset) { _, c in
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 8) {
+                                                Text(c.author).font(.subheadline.bold())
+                                                if cat == "重点" {
+                                                    keyTag(c.category, WoolTheme.orange)
+                                                }
+                                            }
+                                            Text(c.text.isEmpty ? "（图片评论）" : c.text)
+                                                .font(.subheadline)
+                                                .textSelection(.enabled)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 2)
+                                    }
+                                }
+                            }
+                            if total > comments.count {
+                                Text("其余评论在原帖下一页，点打开原帖看。")
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                        }
                     } else {
-                        ForEach(detail.commentKeys) { k in
-                            if k.category == "入口链接" {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("\(k.author) 发的入口：").font(.subheadline.bold())
-                                    linkRow(title: k.text.hasPrefix("#小程序") ? "小程序" : nil, url: k.text)
-                                }
-                            } else {
-                                HStack(alignment: .top, spacing: 8) {
-                                    keyTag(k.category, WoolTheme.orange)
-                                    Text("\(k.author)：\(k.text)").font(.subheadline)
-                                }
+                        // 旧缓存还没完整评论：先显示旧重点，后台刷新补全
+                        sectionTitle("评论（共 \(detail.commentCount) 条）")
+                        Text("正在补全评论内容…").font(.footnote).foregroundColor(.secondary)
+                        ForEach(detail.commentKeys.filter { $0.category != "入口链接" }) { k in
+                            HStack(alignment: .top, spacing: 8) {
+                                keyTag(k.category, WoolTheme.orange)
+                                Text("\(k.author)：\(k.text)").font(.subheadline)
                             }
                         }
                     }
@@ -495,7 +530,8 @@ struct DetailView: View {
             detail = hit
             loading = false
             await decodeQR(hit)
-            if DetailCache.isFresh(item.tid) { return }
+            // 旧缓存没有完整评论时即使新鲜也刷新补上
+            if DetailCache.isFresh(item.tid) && hit.comments != nil { return }
             // 缓存先看，后台刷新一遍
             if let fresh = await DetailCache.fetch(item.tid) {
                 detail = fresh
@@ -567,11 +603,13 @@ enum ThreadParser {
         html = html.replacingOccurrences(of: "<style[\\s\\S]*?</style>", with: " ", options: .regularExpression)
         if html.contains("主题正在审核") || html.contains("主题审核中") {
             detail.text = "帖子审核中，正文暂时看不到，点打开原帖查看。"
+            detail.comments = []
             return detail
         }
         let blocks = extractBlocks(html)
         guard var body = blocks.first else {
             detail.text = "正文解析不到，点打开原帖查看。"
+            detail.comments = []
             return detail
         }
         let authors = extract(
@@ -599,11 +637,20 @@ enum ThreadParser {
                 ? "楼主没写文字，点打开原帖查看。"
                 : "楼主只发了图片，看下面图片/二维码。"
         }
-        // 评论重点：只抽关键句，不逐条倾倒
+        // 完整评论列表（楼层顺序）+ 评论重点标记；总数取「全部评论 N」
+        if let totalText = extract(pattern: "全部评论<span[^>]*>(\\d+)</span>", in: html).first,
+           let total = Int(totalText) {
+            detail.commentTotal = total
+        }
         var comments: [(author: String, text: String, links: [String])] = []
+        var fullComments: [PostComment] = []
         for i in 1..<blocks.count {
             let name = i < authors.count ? authors[i] : "网友"
-            let cText = plainText(blocks[i])
+            // 去掉引用块，只留评论人自己的话（多行保留）
+            let ownBlock = blocks[i].replacingOccurrences(
+                of: "<blockquote[\\s\\S]*?</blockquote>", with: " ",
+                options: .regularExpression)
+            let cText = plainText(ownBlock)
             var cLinks = extract(pattern: "href=\"(https?://[^\"]+)\"", in: blocks[i])
                 .filter { isActivityLink($0) }
             cLinks += textLinks(cText)
@@ -611,8 +658,17 @@ enum ThreadParser {
             comments.append((name, cText, cLinks))
             // 评论里的链接也进活动链接区，一键复制
             detail.links += cLinks
+            var display = String(cText.prefix(500))
+            let extraLinks = cLinks.filter { !display.contains($0) }
+            if !extraLinks.isEmpty {
+                display += (display.isEmpty ? "" : "\n") + extraLinks.joined(separator: "\n")
+            }
+            fullComments.append(PostComment(
+                author: name, text: display,
+                category: HighlightExtractor.classifyComment(text: cText, links: cLinks)))
         }
-        detail.commentCount = comments.count
+        detail.comments = fullComments
+        detail.commentCount = detail.commentTotal ?? comments.count
         detail.commentKeys = HighlightExtractor.commentKeys(comments)
         detail.links = Array((Array(NSOrderedSet(array: detail.links)) as? [String] ?? detail.links).prefix(20))
         detail.images = Array(NSOrderedSet(array: detail.images)) as? [String] ?? detail.images
