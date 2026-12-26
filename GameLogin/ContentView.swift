@@ -4125,7 +4125,9 @@ struct ContentView: View {
                         }
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
+                        // 不能带 role: .destructive：系统会当成立即删除，
+                        // 点下去先演行消失动画，删除键被带到中间只露半个
+                        Button {
                             // 先让左滑行收回去再弹确认框：
                             // 行还开着就弹 alert，两边动画叠在一起，
                             // 行内容和删除条会重影叠字（真机视频已验）
@@ -6303,9 +6305,12 @@ struct AccountDetailView: View {
             }
         }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button(role: .destructive) { toDelete = item } label: {
+                // 不能带 role: .destructive：系统会当成立即删除，
+                // 点下去先演行消失动画，删除键被带到中间只露半个
+                Button { toDelete = item } label: {
                     Label("删除", systemImage: "trash")
                 }
+                .tint(.red)
             }
             .contextMenu {
                 Button {
