@@ -5615,14 +5615,7 @@ struct EditCustomTagView: View {
     @State private var text = ""
     @State private var colorName = "pink"
     private let colors = ["pink", "blue", "orange", "green", "purple", "red"]
-    // 预设标签一键填入：粉=急、绿=领完、橙=待提现，点完仍可改字改色
-    private let presets: [(text: String, color: String)] = [
-        ("QQ飞车回归", "pink"),
-        ("要登录三天才能领完", "pink"),
-        ("已领", "green"),
-        ("待提现", "orange"),
-    ]
-
+    // 预设标签只留 QQ飞车回归，点完仍可改字改色
     var body: some View {
         NavigationView {
             Form {
@@ -5635,19 +5628,15 @@ struct EditCustomTagView: View {
                     Text("账号标签")
                 }
                 Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(presets, id: \.text) { preset in
-                            Button {
-                                Haptics.tap()
-                                text = preset.text
-                                colorName = preset.color
-                            } label: {
-                                CustomTagChip(text: preset.text, colorName: preset.color)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("预设标签：\(preset.text)")
-                        }
+                    Button {
+                        Haptics.tap()
+                        text = "QQ飞车回归"
+                        colorName = "pink"
+                    } label: {
+                        CustomTagChip(text: "QQ飞车回归", colorName: "pink")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("预设标签：QQ飞车回归")
                     .padding(.vertical, 4)
                 } header: {
                     Text("预设标签，点一下填入")
