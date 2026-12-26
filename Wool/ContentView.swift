@@ -532,7 +532,7 @@ enum KanongReplyNotice {
         }
         content.body = body
         content.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
             identifier: "wool-reply-\(Int(Date().timeIntervalSince1970))",
             content: content, trigger: nil))
     }
