@@ -732,6 +732,23 @@ struct GameItem: Identifiable, Codable, Equatable {
     // 界面不再显示、不再编辑（用户2026-12-27改定：标签打在账号上）
     var customTag: String?
     var customTagColor: String?
+    // QQ飞车区服/游戏名（用户2026-12-27定）：抓包证实同步接口没有昵称/区服字段
+    // （game_score 只有段位），手动填一次记着。同步只改时间/图标/段位，不覆盖这两项。
+    // 可选值兼容旧数据/旧备份，备份存整个账号自动带上
+    var serverZone: String?
+    var gameNickname: String?
+    var visibleServerZone: String? {
+        guard let zone = serverZone?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !zone.isEmpty else { return nil }
+        return zone
+    }
+    var visibleGameNickname: String? {
+        guard let nick = gameNickname?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !nick.isEmpty else { return nil }
+        return nick
+    }
     var isQQSpeed: Bool { CKParser.normalizedName(name).contains("qq飞车") }
     // 天数按实际间隔向下取整，满24小时算1天
     // （12月14日21:49到12月21日00:44是6天多，微信显示6天）
@@ -921,6 +938,9 @@ struct ReturnNoticeLine: Codable, Equatable {
     // logged=今天已登录，notLogged=今天还没登录，full=已满3天
     var state: String
     var activeDays: Int
+    // 手动填的飞车区服/游戏名快照：可选，旧通知数据没有时照常解码
+    var serverZone: String?
+    var gameNickname: String?
     var statusText: String {
         switch state {
         case "logged": return "今天已登录"
@@ -947,7 +967,12 @@ struct ReturnNoticeLine: Codable, Equatable {
         default: return .secondary
         }
     }
-    var plainText: String { "\(accountName) \(statusText)，\(daysText)" }
+    var plainText: String {
+        var head = accountName
+        if let zone = serverZone, !zone.isEmpty { head += " \(zone)" }
+        if let nick = gameNickname, !nick.isEmpty { head += " \(nick)" }
+        return "\(head) \(statusText)，\(daysText)"
+    }
 }
 
 // 同步时弹的本地通知在 App 前台也要显示横幅，不然同步完什么都看不到
@@ -1092,10 +1117,13 @@ final class AppStore: ObservableObject {
             let loggedToday = (account.returnActiveDays ?? []).contains(today)
                 && (account.returnActivityStartDay.map { today >= $0 } ?? false)
             let state = count >= 3 ? "full" : (loggedToday ? "logged" : "notLogged")
+            let speed = account.games.first(where: \.isQQSpeed)
             return ReturnNoticeLine(accountID: account.id,
                                     accountName: account.name,
                                     state: state,
-                                    activeDays: min(count, 3))
+                                    activeDays: min(count, 3),
+                                    serverZone: speed?.visibleServerZone,
+                                    gameNickname: speed?.visibleGameNickname)
         }
         guard !lines.isEmpty else {
             // 没回归标签的号了，旧的回归通知一并去掉
@@ -1541,6 +1569,17 @@ final class AppStore: ObservableObject {
             accounts[a].returnActivityStartDay = WeChatAccount.dayKey(Date())
             accounts[a].returnActiveDays = []
         }
+    }
+    // 手动填飞车区服/游戏名：空=清掉这一项；同步不覆盖，备份自动带上
+    func setSpeedProfile(accountID: UUID, gameID: UUID,
+                         zone: String, nickname: String) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID }),
+              let g = accounts[a].games.firstIndex(where: { $0.id == gameID })
+        else { return }
+        let z = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let n = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        accounts[a].games[g].serverZone = z.isEmpty ? nil : z
+        accounts[a].games[g].gameNickname = n.isEmpty ? nil : n
     }
     func deleteGame(accountID: UUID, gameID: UUID) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
@@ -3590,9 +3629,23 @@ struct CreditNoticeListView: View {
                                             }
                                         }
                                         VStack(alignment: .leading, spacing: 3) {
-                                            Text(line.accountName)
-                                                .font(.body.weight(.semibold))
-                                                .lineLimit(1)
+                                            HStack(spacing: Tokens.spaceS) {
+                                                Text(line.accountName)
+                                                    .font(.body.weight(.semibold))
+                                                    .lineLimit(1)
+                                                if let zone = line.serverZone,
+                                                   !zone.isEmpty {
+                                                    ZoneChip(text: zone)
+                                                }
+                                            }
+                                            if let nick = line.gameNickname,
+                                               !nick.isEmpty {
+                                                Text("游戏名：\(nick)")
+                                                    .font(.subheadline)
+                                                    .foregroundColor(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.tail)
+                                            }
                                             Text(line.statusText)
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundColor(
@@ -5379,10 +5432,110 @@ struct CustomTagChip: View {
     }
 }
 
+// 区服胶囊：苹果区灰、安卓区绿、自填区服（如微信106区）蓝
+struct ZoneChip: View {
+    var text: String
+    static func color(_ zone: String) -> Color {
+        if zone.contains("苹果") { return Color(red: 0.35, green: 0.35, blue: 0.40) }
+        if zone.contains("安卓") { return Color(red: 0.24, green: 0.75, blue: 0.42) }
+        return Color(red: 0.24, green: 0.63, blue: 1.0)
+    }
+    var body: some View {
+        Text(text)
+            .font(.caption.bold()).lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundColor(.white)
+            .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+            .background(Self.color(text))
+            .clipShape(Capsule())
+            .accessibilityLabel("区服：\(text)")
+    }
+}
+
+// 手动填 QQ飞车区服/游戏名：区服点选苹果区/安卓区，也可自填（如微信106区）；
+// 游戏名文字输入。填一次记着，同步不覆盖，没打回归标签也能填
+struct EditSpeedProfileView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) var dismiss
+    var accountID: UUID
+    var game: GameItem
+    @State private var zone = ""
+    @State private var nickname = ""
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    HStack(spacing: 10) {
+                        ForEach(["苹果区", "安卓区"], id: \.self) { preset in
+                            Button {
+                                Haptics.tap()
+                                zone = preset
+                            } label: {
+                                ZoneChip(text: preset)
+                                    .opacity(zone == preset ? 1 : 0.45)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("区服：\(preset)")
+                        }
+                        if !zone.trimmingCharacters(in: .whitespaces).isEmpty,
+                           zone != "苹果区", zone != "安卓区" {
+                            ZoneChip(text: zone)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    TextField("区服，如：微信106区", text: $zone)
+                } header: {
+                    Text("区服")
+                }
+                Section {
+                    TextField("游戏里的名字", text: $nickname)
+                } header: {
+                    Text("游戏名")
+                }
+                if game.visibleServerZone != nil || game.visibleGameNickname != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            store.setSpeedProfile(accountID: accountID,
+                                                  gameID: game.id,
+                                                  zone: "", nickname: "")
+                            dismiss()
+                        } label: {
+                            Text("清空区服和游戏名")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("填区服/游戏名")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        store.setSpeedProfile(accountID: accountID,
+                                              gameID: game.id,
+                                              zone: zone, nickname: nickname)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                zone = game.serverZone ?? ""
+                nickname = game.gameNickname ?? ""
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 // 回归活动活跃天数：活跃1/2/3天三个圈，登录过的天绿圈打勾，没到的空圈。
 // 只在打了回归标签的账号详情 QQ飞车 行下面显示，简洁不乱
 struct ReturnActivityView: View {
     var activeCount: Int
+    var onEditProfile: (() -> Void)? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.spaceS) {
             HStack(spacing: Tokens.spaceS) {
@@ -5392,6 +5545,18 @@ struct ReturnActivityView: View {
                     .foregroundColor(activeCount >= 3
                                      ? Color(red: 0.18, green: 0.80, blue: 0.44)
                                      : CustomTagChip.color("pink"))
+                if let onEditProfile {
+                    Spacer()
+                    Button {
+                        Haptics.tap()
+                        onEditProfile()
+                    } label: {
+                        Label("填区服/游戏名", systemImage: "pencil")
+                            .font(.caption.bold())
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             HStack(spacing: 0) {
                 ForEach(1...3, id: \.self) { day in
@@ -5711,6 +5876,7 @@ struct AccountDetailView: View {
     // 记录成功动画：绿圈+对勾画出来，约1秒后切到撤销倒计时
     @State private var successIDs: Set<UUID> = []
     @State private var editingGame: GameItem?
+    @State private var speedProfileGame: GameItem?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
     @State private var showQQCredit = false
@@ -5836,6 +6002,9 @@ struct AccountDetailView: View {
                 }
                 .sheet(item: $editingGame) { item in
                     EditGameTimeView(accountID: accountID, game: item)
+                }
+                .sheet(item: $speedProfileGame) { item in
+                    EditSpeedProfileView(accountID: accountID, game: item)
                 }
                 .alert("删除这个游戏？", item: $toDelete) { item in
                     Button("取消", role: .cancel) {}
@@ -6107,7 +6276,8 @@ struct AccountDetailView: View {
             gameRow(item)
             // 只有打了回归标签的账号，QQ飞车 下面才显示活跃天数
             if item.isQQSpeed, let account, account.hasReturnTag {
-                ReturnActivityView(activeCount: account.returnActiveDayCount)
+                ReturnActivityView(activeCount: account.returnActiveDayCount,
+                                   onEditProfile: { speedProfileGame = item })
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -6121,6 +6291,14 @@ struct AccountDetailView: View {
                     Haptics.success()
                     store.record(accountID: accountID, gameID: item.id)
                 } label: { Label("记录为现在", systemImage: "checkmark.circle") }
+                if item.isQQSpeed {
+                    Button {
+                        Haptics.tap()
+                        speedProfileGame = item
+                    } label: {
+                        Label("填区服/游戏名", systemImage: "pencil")
+                    }
+                }
                 Button {
                     Haptics.tap()
                     store.setBlocked(accountID: accountID, gameID: item.id, !item.isBlocked)
@@ -6182,6 +6360,9 @@ struct AccountDetailView: View {
                             .minimumScaleFactor(0.8).allowsTightening(true)
                             .layoutPriority(1)
                     }
+                    if item.isQQSpeed, let zone = item.visibleServerZone {
+                        ZoneChip(text: zone).layoutPriority(1)
+                    }
                     if item.isBlocked { BlockedChip() }
                     if item.isBanned { BannedChip() }
                     if item.isNotRegistered { NotRegisteredChip() }
@@ -6201,6 +6382,11 @@ struct AccountDetailView: View {
                             Text(dateText(item.lastLogin))
                                 .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                                 .lineLimit(1)
+                        }
+                        if item.isQQSpeed, let nick = item.visibleGameNickname {
+                            Text(nick)
+                                .font(.footnote).foregroundColor(.secondary)
+                                .lineLimit(1).truncationMode(.tail)
                         }
                         Image(systemName: "pencil").font(.caption).foregroundColor(.secondary)
                             .fixedSize(horizontal: true, vertical: false)
