@@ -1701,7 +1701,7 @@ final class AppStore: ObservableObject {
     func decodeBackup(_ data: Data) throws -> BackupPayload {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let payload: BackupPayload
+        var payload: BackupPayload
         do {
             payload = try decoder.decode(BackupPayload.self, from: data)
         } catch {
@@ -1722,47 +1722,53 @@ final class AppStore: ObservableObject {
                 else { throw BackupError.badFile }
             }
         }
-        if let cks = payload.cks {
-            guard cks.count <= payload.accounts.count else { throw BackupError.badFile }
-            for (key, credential) in cks {
-                guard let id = UUID(uuidString: key), accountIDs.contains(id),
-                      credential.url.hasPrefix("https://game.weixin.qq.com/"),
-                      credential.url.contains("getmygamelist"),
-                      credential.url.count <= 8192,
-                      (credential.cookie?.count ?? 0) <= 8192,
-                      (credential.session?.count ?? 0) <= 8192
-                else { throw BackupError.badFile }
+        // 凭证/头像逐条校验：不合格的只丢那一条，不连累整份备份。
+        // 根因：QQ 游戏接口（get-recent-play-game，w.gamecenter.qq.com）
+        // 和微信接口存同一个 CK 仓，旧校验只认微信 getmygamelist，
+        // 备份里只要有一个 QQ 号的接口，整份导入就被判损坏。
+        // QQ cURL 的 Cookie 也常超过旧的 8192 上限，一并放宽到 32768。
+        func validCredential(_ key: String, _ credential: CKCredential,
+                             _ allowed: [(prefix: String, marker: String)]) -> Bool {
+            guard let id = UUID(uuidString: key), accountIDs.contains(id),
+                  credential.url.count <= 8192,
+                  (credential.cookie?.count ?? 0) <= 32768,
+                  (credential.session?.count ?? 0) <= 8192 else { return false }
+            return allowed.contains {
+                credential.url.hasPrefix($0.prefix)
+                    && credential.url.contains($0.marker)
             }
+        }
+        if let cks = payload.cks {
+            payload.cks = cks.filter {
+                validCredential($0.key, $0.value, [
+                    ("https://game.weixin.qq.com/", "getmygamelist"),
+                    ("https://w.gamecenter.qq.com/", "get-recent-play-game"),
+                ])
+            }
+            if payload.cks?.isEmpty == true { payload.cks = nil }
         }
         if let creditCKs = payload.creditCKs {
-            guard creditCKs.count <= payload.accounts.count else { throw BackupError.badFile }
-            for (key, credential) in creditCKs {
-                guard let id = UUID(uuidString: key), accountIDs.contains(id),
-                      credential.url.hasPrefix("https://credit.gamesafe.qq.com/"),
-                      credential.url.contains("query_common_credit"),
-                      credential.url.count <= 8192,
-                      (credential.cookie?.count ?? 0) <= 8192,
-                      (credential.session?.count ?? 0) <= 8192
-                else { throw BackupError.badFile }
+            payload.creditCKs = creditCKs.filter {
+                validCredential($0.key, $0.value, [
+                    ("https://credit.gamesafe.qq.com/", "query_common_credit"),
+                ])
             }
+            if payload.creditCKs?.isEmpty == true { payload.creditCKs = nil }
         }
         if let qqCreditCKs = payload.qqCreditCKs {
-            guard qqCreditCKs.count <= payload.accounts.count else { throw BackupError.badFile }
-            for (key, credential) in qqCreditCKs {
-                guard let id = UUID(uuidString: key), accountIDs.contains(id),
-                      credential.url.hasPrefix("https://gamecredit.qq.com/"),
-                      credential.url.contains("query_common_credit"),
-                      credential.url.count <= 8192,
-                      (credential.cookie?.count ?? 0) <= 16384,
-                      (credential.session?.count ?? 0) <= 8192
-                else { throw BackupError.badFile }
+            payload.qqCreditCKs = qqCreditCKs.filter {
+                validCredential($0.key, $0.value, [
+                    ("https://gamecredit.qq.com/", "query_common_credit"),
+                ])
             }
+            if payload.qqCreditCKs?.isEmpty == true { payload.qqCreditCKs = nil }
         }
-        for (_, avatarData) in payload.avatars {
-            totalAvatarBytes += avatarData.count
+        // 头像坏/超限只丢那张，账号游戏照常恢复（恢复时缺头像自动置空）
+        payload.avatars = payload.avatars.filter { _, avatarData in
             guard avatarData.count <= 5 * 1024 * 1024,
-                  totalAvatarBytes <= 50 * 1024 * 1024,
-                  UIImage(data: avatarData) != nil else { throw BackupError.badFile }
+                  UIImage(data: avatarData) != nil else { return false }
+            totalAvatarBytes += avatarData.count
+            return totalAvatarBytes <= 50 * 1024 * 1024
         }
         return payload
     }
