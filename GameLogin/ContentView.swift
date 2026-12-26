@@ -727,6 +727,18 @@ struct GameItem: Identifiable, Codable, Equatable {
     var isNoRecord: Bool { noRecord == true }
     // 手动点记录的时间：只有点过记录才显示记录成功，同步到的今天不算
     var manualRecordedAt: Date?
+    // 自定义标签：只给 QQ飞车 用（用户定），每个号的飞车可写不同标签，
+    // 如「要登录三天才能领完」；可选值兼容旧数据/旧备份，备份存整个账号自动带上。
+    // 其他游戏不显示、不编辑，就算旧数据里有也不露出来
+    var customTag: String?
+    var customTagColor: String?
+    var isQQSpeed: Bool { CKParser.normalizedName(name).contains("qq飞车") }
+    var visibleCustomTag: String? {
+        guard isQQSpeed, let tag = customTag?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !tag.isEmpty else { return nil }
+        return tag
+    }
     // 天数按实际间隔向下取整，满24小时算1天
     // （12月14日21:49到12月21日00:44是6天多，微信显示6天）
     var daysAgo: Int { daysAgo(now: Date()) }
@@ -1331,6 +1343,16 @@ final class AppStore: ObservableObject {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }),
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
         accounts[a].games[g].blocked = value ? true : nil
+    }
+    // QQ飞车自定义标签：文字为空=清空；颜色存固定色名
+    func setCustomTag(accountID: UUID, gameID: UUID,
+                      text: String, color: String) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID }),
+              let g = accounts[a].games.firstIndex(where: { $0.id == gameID }),
+              accounts[a].games[g].isQQSpeed else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        accounts[a].games[g].customTag = trimmed.isEmpty ? nil : trimmed
+        accounts[a].games[g].customTagColor = trimmed.isEmpty ? nil : color
     }
     func deleteGame(accountID: UUID, gameID: UUID) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
@@ -3484,7 +3506,9 @@ struct ContentView: View {
         var byName: [String: GameSearchGroup] = [:]
         for account in store.accounts {
             for game in account.games
-            where game.name.localizedCaseInsensitiveContains(query) {
+            where game.name.localizedCaseInsensitiveContains(query)
+                || (game.visibleCustomTag?
+                    .localizedCaseInsensitiveContains(query) ?? false) {
                 var group = byName[game.name] ?? GameSearchGroup(name: game.name,
                                                                  iconURL: game.iconURL,
                                                                  results: [])
@@ -4093,10 +4117,26 @@ struct ContentView: View {
                         .font(.subheadline.bold())
                         .foregroundColor(group.qualifiedCount > 0 ? Tokens.satisfiedGreen : .secondary)
                 }
+                // 搜标签时飞车组下面露标签胶囊，一眼知道搜到了谁的标签
+                let tags = group.results.compactMap { result in
+                    result.game.visibleCustomTag.map {
+                        (text: $0, color: result.game.customTagColor)
+                    }
+                }
+                if let first = tags.first {
+                    HStack(spacing: Tokens.spaceS) {
+                        CustomTagChip(text: first.text, colorName: first.color)
+                        if tags.count > 1 {
+                            Text("等 \(tags.count) 个标签")
+                                .font(.caption).foregroundColor(.secondary)
+                                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                }
             }
             Spacer()
         }
-        .frame(height: 56)
+        .frame(minHeight: 56)
     }
 
     var emptyState: some View {
@@ -4721,6 +4761,7 @@ struct GameSearchDetailView: View {
     @State private var selectedAccountID: UUID?
     @State private var accountCount = 0
     @State private var qualifiedCount = 0
+    @State private var tagTarget: CustomTagTarget?
 
     private func computeResults() {
         var found: [(account: WeChatAccount, game: GameItem)] = []
@@ -4768,6 +4809,20 @@ struct GameSearchDetailView: View {
                             .listRowScrollIn(index: index)
                             .listRowBackground(Tokens.warnBackground(level: result.game.level,
                                                                      dark: colorScheme == .dark))
+                            .contextMenu {
+                                if result.game.isQQSpeed {
+                                    Button {
+                                        Haptics.tap()
+                                        tagTarget = CustomTagTarget(
+                                            accountID: result.account.id,
+                                            game: result.game)
+                                    } label: {
+                                        Label(result.game.visibleCustomTag == nil
+                                              ? "添加标签" : "编辑标签",
+                                              systemImage: "tag")
+                                    }
+                                }
+                            }
                         }
                         ListBottomSpacer()
                     } header: {
@@ -4788,6 +4843,9 @@ struct GameSearchDetailView: View {
             }
         }
         .pageBackground()
+        .sheet(item: $tagTarget) { target in
+            EditCustomTagView(accountID: target.accountID, game: target.game)
+        }
         .onAppear { computeResults() }
         .onChange(of: store.accounts) { _ in computeResults() }
         .navigationTitle(gameName)
@@ -4806,7 +4864,12 @@ struct GameSearchDetailView: View {
                     if account.isLowCredit { LowCreditChip() }
                     if account.isSocialRestricted { SocialRestrictedChip() }
                 }
-                returnStatusChip(game: game)
+                HStack(spacing: Tokens.spaceS) {
+                    returnStatusChip(game: game)
+                    if let tag = game.visibleCustomTag {
+                        CustomTagChip(text: tag, colorName: game.customTagColor)
+                    }
+                }
             }
             Spacer()
             Text(game.isNotRegistered ? "没注册" : game.dayText)
@@ -4817,7 +4880,7 @@ struct GameSearchDetailView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
-        .frame(height: 52)
+        .frame(minHeight: 52)
     }
 
     // 回归状态标签：一查就知道哪个号满足回归了（天天酷跑15天、其他30天门槛）
@@ -5018,6 +5081,124 @@ struct NotRegisteredChip: View {
     }
 }
 
+// QQ飞车自定义标签彩色胶囊：文字过长截断，不挤名字
+struct CustomTagChip: View {
+    var text: String
+    var colorName: String?
+    static func color(_ name: String?) -> Color {
+        switch name {
+        case "blue": return Color(red: 0.24, green: 0.63, blue: 1.0)
+        case "orange": return Color(red: 1.0, green: 0.59, blue: 0.16)
+        case "green": return Color(red: 0.18, green: 0.80, blue: 0.44)
+        case "purple": return Color(red: 0.62, green: 0.35, blue: 0.95)
+        case "red": return Color(red: 0.92, green: 0.26, blue: 0.26)
+        default: return Color(red: 1.0, green: 0.36, blue: 0.62) // 粉
+        }
+    }
+    var body: some View {
+        Text(text)
+            .font(.caption.bold()).lineLimit(1)
+            .truncationMode(.tail)
+            .foregroundColor(.white)
+            .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
+            .background(Self.color(colorName))
+            .clipShape(Capsule())
+            .accessibilityLabel("标签：\(text)")
+    }
+}
+
+// 长按飞车行编辑标签的目标（账号+游戏）
+struct CustomTagTarget: Identifiable {
+    var accountID: UUID
+    var game: GameItem
+    var id: UUID { game.id }
+}
+
+// 编辑 QQ飞车标签：写文字、选颜色、可清空
+struct EditCustomTagView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) var dismiss
+    var accountID: UUID
+    var game: GameItem
+    @State private var text = ""
+    @State private var colorName = "pink"
+    private let colors = ["pink", "blue", "orange", "green", "purple", "red"]
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("标签文字，如：要登录三天才能领完", text: $text)
+                    if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+                        CustomTagChip(text: text, colorName: colorName)
+                    }
+                } header: {
+                    Text("QQ飞车标签")
+                }
+                Section {
+                    HStack(spacing: 14) {
+                        ForEach(colors, id: \.self) { name in
+                            Button {
+                                Haptics.tap()
+                                colorName = name
+                            } label: {
+                                Circle()
+                                    .fill(CustomTagChip.color(name))
+                                    .frame(width: 34, height: 34)
+                                    .overlay {
+                                        if colorName == name {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.bold())
+                                                .foregroundColor(.white)
+                                        }
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("标签颜色")
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("颜色")
+                }
+                if game.visibleCustomTag != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            store.setCustomTag(accountID: accountID,
+                                               gameID: game.id,
+                                               text: "", color: colorName)
+                            dismiss()
+                        } label: {
+                            Text("清空标签")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("编辑标签")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        store.setCustomTag(accountID: accountID,
+                                           gameID: game.id,
+                                           text: text, color: colorName)
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .onAppear {
+                text = game.customTag ?? ""
+                colorName = game.customTagColor ?? "pink"
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 // MARK: - 第二层：某个微信的游戏列表
 
 // 「最近」页：所有账号的游戏按最后在玩时间从近到远排，
@@ -5034,10 +5215,12 @@ struct RecentGamesView: View {
         let gameName: String
         let iconURL: String?
         let dayText: String
+        let game: GameItem
     }
 
     @State private var entries: [Entry] = []
     @State private var selectedAccountID: UUID?
+    @State private var tagTarget: CustomTagTarget?
 
     var body: some View {
         Group {
@@ -5076,6 +5259,10 @@ struct RecentGamesView: View {
                                             .background(Color(red: 0.10, green: 0.10, blue: 0.11),
                                                         in: Capsule())
                                     }
+                                    if let tag = entry.game.visibleCustomTag {
+                                        CustomTagChip(text: tag,
+                                                      colorName: entry.game.customTagColor)
+                                    }
                                 }
                                 Spacer()
                                 Text(entry.dayText).font(.subheadline)
@@ -5086,6 +5273,19 @@ struct RecentGamesView: View {
                         .listRowScrollIn(index: index)
                         .listRowBackground(
                             Tokens.cardBackground(dark: colorScheme == .dark))
+                        .contextMenu {
+                            if entry.game.isQQSpeed {
+                                Button {
+                                    Haptics.tap()
+                                    tagTarget = CustomTagTarget(
+                                        accountID: entry.accountID, game: entry.game)
+                                } label: {
+                                    Label(entry.game.visibleCustomTag == nil
+                                          ? "添加标签" : "编辑标签",
+                                          systemImage: "tag")
+                                }
+                            }
+                        }
                     }
                     ListBottomSpacer()
                 }
@@ -5098,6 +5298,9 @@ struct RecentGamesView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $tagTarget) { target in
+            EditCustomTagView(accountID: target.accountID, game: target.game)
         }
         .onAppear { rebuild() }
         .onChange(of: store.accounts) { _ in rebuild() }
@@ -5133,7 +5336,8 @@ struct RecentGamesView: View {
                     accountName: account.name,
                     gameName: game.name,
                     iconURL: game.iconURL,
-                    dayText: game.dayText(now: now))))
+                    dayText: game.dayText(now: now),
+                    game: game)))
             }
         }
         rows.sort {
@@ -5192,6 +5396,7 @@ struct AccountDetailView: View {
     // 记录成功动画：绿圈+对勾画出来，约1秒后切到撤销倒计时
     @State private var successIDs: Set<UUID> = []
     @State private var editingGame: GameItem?
+    @State private var tagTarget: CustomTagTarget?
     @State private var sorted: [GameItem] = []
     @State private var showCKPaste = false
     @State private var showQQCredit = false
@@ -5208,7 +5413,8 @@ struct AccountDetailView: View {
     private func refreshSorted() {
         // 最近玩的排前面：lastLogin 从新到旧，不分组
         sorted = (account?.games ?? [])
-            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
+            .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search)
+                || ($0.visibleCustomTag?.localizedCaseInsensitiveContains(search) ?? false) }
             .sorted {
                 let aBottom = $0.isNotRegistered || $0.isNoRecord
                 let bBottom = $1.isNotRegistered || $1.isNoRecord
@@ -5317,6 +5523,9 @@ struct AccountDetailView: View {
                 }
                 .sheet(item: $editingGame) { item in
                     EditGameTimeView(accountID: accountID, game: item)
+                }
+                .sheet(item: $tagTarget) { target in
+                    EditCustomTagView(accountID: target.accountID, game: target.game)
                 }
                 .alert("删除这个游戏？", item: $toDelete) { item in
                     Button("取消", role: .cancel) {}
@@ -5609,6 +5818,15 @@ struct AccountDetailView: View {
                     Label(item.isBanned ? "取消封禁标记" : "标记已封禁",
                           systemImage: item.isBanned ? "checkmark.shield" : "nosign")
                 }
+                if item.isQQSpeed {
+                    Button {
+                        Haptics.tap()
+                        tagTarget = CustomTagTarget(accountID: accountID, game: item)
+                    } label: {
+                        Label(item.visibleCustomTag == nil ? "添加标签" : "编辑标签",
+                              systemImage: "tag")
+                    }
+                }
                 Button(role: .destructive) { toDelete = item } label: {
                     Label("删除", systemImage: "trash")
                 }
@@ -5662,6 +5880,10 @@ struct AccountDetailView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .clipped()
+                if let tag = item.visibleCustomTag {
+                    CustomTagChip(text: tag, colorName: item.customTagColor)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Button { editingGame = item } label: {
                     // 天数+日期固定一排：都不截断、不换行，长天数（如488天）靠缩小字号适配
                     HStack(spacing: Tokens.spaceS) {
