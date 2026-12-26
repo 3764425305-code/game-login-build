@@ -1010,7 +1010,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         switch kind {
         case "creditExpired": return "\(accountName)信用分接口已失效"
         case "gameExpired": return "\(accountName)游戏查询接口已失效"
-        case "returnActivity": return "回归活跃通知"
+        case "returnActivity": return "QQ飞车回归活跃通知"
         default: return "\(accountName)信用分发生变化"
         }
     }
@@ -1135,7 +1135,7 @@ final class AppStore: ObservableObject {
         let changed = creditNotices.first(where: { $0.kind == "returnActivity" })?
             .returnLines != lines
         var notice = CreditChangeNotice(
-            accountID: lines[0].accountID, accountName: "回归活跃",
+            accountID: lines[0].accountID, accountName: "QQ飞车回归活跃",
             kind: "returnActivity", returnLines: lines)
         if !changed,
            let old = creditNotices.first(where: { $0.kind == "returnActivity" }) {
@@ -1160,7 +1160,7 @@ final class AppStore: ObservableObject {
         center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
             guard granted else { return }
             let content = UNMutableNotificationContent()
-            content.title = "回归活跃通知"
+            content.title = "QQ飞车回归活跃通知"
             content.body = body
             content.sound = .default
             let request = UNNotificationRequest(
@@ -5551,7 +5551,7 @@ struct ReturnActivityView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.spaceXS) {
             HStack(spacing: Tokens.spaceS) {
-                Text("回归活动").font(.subheadline.bold())
+                Text("QQ飞车回归活动").font(.subheadline.bold())
                 Text(activeCount >= 3 ? "已满3天" : "已活跃 \(activeCount) 天")
                     .font(.caption.bold())
                     .foregroundColor(activeCount >= 3
@@ -5603,7 +5603,7 @@ struct ReturnActivityView: View {
         .padding(.leading, 56 + Tokens.spaceM)
         .padding(.top, Tokens.spaceXS)
         .padding(.bottom, Tokens.spaceS)
-        .accessibilityLabel("回归活动，已活跃 \(activeCount) 天")
+        .accessibilityLabel("QQ飞车回归活动，已活跃 \(activeCount) 天")
     }
 }
 
@@ -5617,7 +5617,7 @@ struct EditCustomTagView: View {
     private let colors = ["pink", "blue", "orange", "green", "purple", "red"]
     // 预设标签一键填入：粉=急、绿=领完、橙=待提现，点完仍可改字改色
     private let presets: [(text: String, color: String)] = [
-        ("回归", "pink"),
+        ("QQ飞车回归", "pink"),
         ("要登录三天才能领完", "pink"),
         ("已领", "green"),
         ("待提现", "orange"),
@@ -5627,7 +5627,7 @@ struct EditCustomTagView: View {
         NavigationView {
             Form {
                 Section {
-                    TextField("标签文字，如：回归", text: $text)
+                    TextField("标签文字，如：QQ飞车回归", text: $text)
                     if !text.trimmingCharacters(in: .whitespaces).isEmpty {
                         CustomTagChip(text: text, colorName: colorName)
                     }
