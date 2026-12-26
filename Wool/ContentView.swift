@@ -1,5 +1,6 @@
 import SwiftUI
 import UserNotifications
+import Security
 
 struct WoolItem: Codable, Identifiable, Hashable {
     let tid: String
@@ -292,6 +293,103 @@ final class WoolStore: ObservableObject {
     }
 }
 
+
+/// 卡农 Cookie：用户自己在设置里粘贴，只存本机钥匙串，界面不回显全文。
+enum KanongCookie {
+    private static let service = "com.kiko.wool"
+    private static let account = "kanong-cookie"
+    private static var baseQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+    static func normalize(_ raw: String) -> String {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.lowercased().hasPrefix("cookie:") {
+            t = String(t.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return t.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+    static func load() -> String? {
+        var q = baseQuery
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else { return nil }
+        return text
+    }
+    static var isSaved: Bool { load() != nil }
+    @discardableResult
+    static func save(_ raw: String) -> Bool {
+        let text = normalize(raw)
+        guard !text.isEmpty else { return false }
+        SecItemDelete(baseQuery as CFDictionary)
+        var q = baseQuery
+        q[kSecValueData as String] = Data(text.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+    static func clear() { SecItemDelete(baseQuery as CFDictionary) }
+}
+
+/// 用卡农 Cookie 发评论（接口为用户在卡农 App 评论时实抓确认）。
+enum KanongComment {
+    private static let session: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
+    private static func formEncode(_ v: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return v.addingPercentEncoding(withAllowedCharacters: allowed) ?? v
+    }
+    /// 成功返回 nil，失败返回人话原因（优先服务器 msg）
+    static func post(tid: String, content: String, cookie: String) async -> String? {
+        guard let url = URL(string: "https://dai.kanongwang.com/mag/circle/v1/Forum/replyAdd")
+        else { return "评论失败，稍后再试" }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.setValue("https://dai.kanongwang.com", forHTTPHeaderField: "Origin")
+        req.setValue("https://dai.kanongwang.com/mag/circle/v1/forum/threadViewPage?tid=\(tid)&circle_id=&themecolor=31BC9D",
+                     forHTTPHeaderField: "Referer")
+        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        // circle_id=129 为 fid=169 帖子实抓值，是否固定未验证
+        let fields: [(String, String)] = [
+            ("source", "qiniu"), ("from_push", ""), ("tid", tid),
+            ("circle_id", "129"), ("content", content),
+            ("auth", ""), ("video", ""), ("vest_id", "")
+        ]
+        req.httpBody = fields
+            .map { "\(formEncode($0.0))=\(formEncode($0.1))" }
+            .joined(separator: "&").data(using: .utf8)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if (obj?["success"] as? Bool) == true { return nil }
+            if let msg = obj?["msg"] as? String,
+               !msg.trimmingCharacters(in: .whitespaces).isEmpty {
+                return msg
+            }
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            return code == 200 ? "评论失败，Cookie 可能过期了，重新抓一份填进来"
+                               : "评论失败（\(code)），稍后再试"
+        } catch {
+            return "评论失败，检查网络后重试"
+        }
+    }
+}
+
 enum WoolFilter: String, CaseIterable {
     case all = "全部"
     case bank = "银行"
@@ -343,6 +441,10 @@ struct ContentView: View {
     @State private var selected: WoolItem?
     @State private var visibleCount = 100
     @State private var confirmClear = false
+    @State private var cookieInput = ""
+    @State private var cookieSaved = false
+    @State private var confirmClearCookie = false
+    @State private var cookieMsg: String?
     @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
 
@@ -680,6 +782,48 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
+                Section("卡农评论") {
+                    HStack {
+                        Text("卡农 Cookie")
+                        Spacer()
+                        Text(cookieSaved ? "已保存" : "未保存")
+                            .foregroundColor(cookieSaved ? .green : .secondary)
+                    }
+                    TextField("粘贴整段 Cookie", text: $cookieInput, axis: .vertical)
+                        .lineLimit(3...5)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    HStack {
+                        Button("保存 Cookie") {
+                            if KanongCookie.save(cookieInput) {
+                                cookieInput = ""
+                                cookieSaved = true
+                                cookieMsg = "已保存，只存在这台手机里"
+                            } else {
+                                cookieMsg = "先粘贴 Cookie 再保存"
+                            }
+                        }
+                        Spacer()
+                        if cookieSaved {
+                            Button("清除", role: .destructive) { confirmClearCookie = true }
+                        }
+                    }
+                    .confirmationDialog("清除已保存的卡农 Cookie？清了就不能评论，要重新粘贴。",
+                                        isPresented: $confirmClearCookie, titleVisibility: .visible) {
+                        Button("清除", role: .destructive) {
+                            KanongCookie.clear()
+                            cookieSaved = false
+                            cookieMsg = "已清除"
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+                    if let cookieMsg {
+                        Text(cookieMsg).font(.footnote).foregroundColor(.secondary)
+                    }
+                    Text("填好后在帖子详情页底部就能直接评论。Cookie 只存在这台手机的钥匙串里，不上传。过期了重新抓一份覆盖保存就行。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
                 Section("数据") {
                     HStack {
                         Text("已拉到")
@@ -724,7 +868,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 3.1 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.2 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -735,7 +879,10 @@ struct ContentView: View {
                     Button("完成") { showSettings = false }
                 }
             }
-            .onAppear { if notifyEnabled { requestNotifyPermission() } }
+            .onAppear {
+                cookieSaved = KanongCookie.isSaved
+                if notifyEnabled { requestNotifyPermission() }
+            }
         }
         .presentationDetents([.medium, .large])
     }

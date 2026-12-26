@@ -178,6 +178,9 @@ struct DetailView: View {
     @State private var ocrText: String?
     @State private var ocrLoading = false
     @State private var copied: String?
+    @State private var commentText = ""
+    @State private var commentSending = false
+    @State private var commentMsg: String?
 
     var body: some View {
         ScrollView {
@@ -337,11 +340,76 @@ struct DetailView: View {
                     .padding(.bottom, 24)
             }
         }
+
+        .safeAreaInset(edge: .bottom) { commentBar }
         .task { await load() }
         .task {
             // 转场完成后再标已读，避免点击瞬间改列表状态打断 push
             try? await Task.sleep(nanoseconds: 600_000_000)
             onRead()
+        }
+    }
+
+
+    /// 底部评论栏：没填 Cookie 时提示先去设置填
+    private var commentBar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let commentMsg {
+                Text(commentMsg)
+                    .font(.footnote)
+                    .foregroundColor(commentMsg == "评论成功" ? .green : .red)
+            }
+            HStack(spacing: 10) {
+                TextField("写评论…", text: $commentText, axis: .vertical)
+                    .lineLimit(1...3)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.06), lineWidth: 1))
+                    .disabled(commentSending)
+                Button {
+                    Task { await sendComment() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if commentSending { ProgressView().tint(.white).controlSize(.small) }
+                        Text(commentSending ? "发送中" : "发送")
+                            .font(.subheadline.bold())
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(WoolTheme.gradient))
+                    .opacity(commentSending
+                             || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? 0.55 : 1)
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(commentSending
+                          || commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(.ultraThinMaterial)
+    }
+
+    private func sendComment() async {
+        let text = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !commentSending else { return }
+        guard let cookie = KanongCookie.load() else {
+            commentMsg = "先去设置里填卡农 Cookie"
+            return
+        }
+        commentSending = true
+        commentMsg = nil
+        let fail = await KanongComment.post(tid: item.tid, content: text, cookie: cookie)
+        commentSending = false
+        if let fail {
+            commentMsg = fail
+        } else {
+            commentText = ""
+            commentMsg = "评论成功"
         }
     }
 
