@@ -439,6 +439,105 @@ enum KanongComment {
     }
 }
 
+/// 回复/消息通知：用户在设置里粘贴 Stream 实抓的 unReadMsg 整条地址（含自己的 token），
+/// 只存本机钥匙串，界面不回显；前台定时查 unRead，变多才发本地通知。
+enum KanongReplyNotice {
+    private static let service = "com.kiko.wool"
+    private static let account = "kanong-unread-url"
+    private static let baselineKey = "kanongUnreadBaseline"
+    private static var baseQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+    /// 从粘贴内容里提取 unReadMsg 地址并校验（须含 token=，域名须为实抓域名）
+    static func extractURL(_ raw: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: #"https?://[^\s'"<>]*unReadMsg[^\s'"<>]*"#) else { return nil }
+        let ns = raw as NSString
+        guard let m = re.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        var text = ns.substring(with: m.range)
+        while let last = text.last, ".,;)]}".contains(last) { text.removeLast() }
+        guard text.contains("token="),
+              let url = URL(string: text),
+              url.host == "daikn.chat.magcloud.net" else { return nil }
+        return text
+    }
+    static func load() -> String? {
+        var q = baseQuery
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data,
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else { return nil }
+        return text
+    }
+    static var isSaved: Bool { load() != nil }
+    @discardableResult
+    static func save(_ raw: String) -> Bool {
+        guard let text = extractURL(raw) else { return false }
+        SecItemDelete(baseQuery as CFDictionary)
+        var q = baseQuery
+        q[kSecValueData as String] = Data(text.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else { return false }
+        // 换了地址重新记基线，首次查只记数不通知
+        UserDefaults.standard.removeObject(forKey: baselineKey)
+        return true
+    }
+    static func clear() {
+        SecItemDelete(baseQuery as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: baselineKey)
+    }
+    /// msgs 内部字段未经实抓验证：容错取常见字段名，取不到返回 nil 只报条数
+    private static func summary(from msgs: [Any]) -> String? {
+        guard let first = msgs.first as? [String: Any] else { return nil }
+        func pick(_ keys: [String]) -> String? {
+            for k in keys {
+                if let v = first[k] as? String {
+                    let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { return String(t.prefix(80)) }
+                }
+            }
+            return nil
+        }
+        let who = pick(["sender", "from", "nickname", "name", "author", "username", "user_name"])
+        let what = pick(["content", "text", "msg", "message", "body", "title"])
+        switch (who, what) {
+        case let (w?, t?): return "\(w)：\(t)"
+        case let (nil, t?): return t
+        case let (w?, nil): return w
+        default: return nil
+        }
+    }
+    /// 查一次未读数。失败静默下次再查；不打日志（地址里有 token）。
+    static func check() async {
+        guard let text = load(), let url = URL(string: text) else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let unRead = (obj["unRead"] as? NSNumber)?.intValue else { return }
+        let defaults = UserDefaults.standard
+        let baseline = defaults.object(forKey: baselineKey) as? Int
+        defaults.set(unRead, forKey: baselineKey)
+        guard let baseline, unRead > baseline else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "卡农有新回复/消息"
+        var body = "未读 \(unRead) 条"
+        if let msgs = obj["msgs"] as? [Any], let s = summary(from: msgs) {
+            body += " · \(s)"
+        }
+        content.body = body
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(
+            identifier: "wool-reply-\(Int(Date().timeIntervalSince1970))",
+            content: content, trigger: nil))
+    }
+}
+
 enum WoolFilter: String, CaseIterable {
     case all = "全部"
     case bank = "银行"
@@ -494,6 +593,10 @@ struct ContentView: View {
     @State private var cookieSaved = false
     @State private var confirmClearCookie = false
     @State private var cookieMsg: String?
+    @State private var replyInput = ""
+    @State private var replySaved = false
+    @State private var confirmClearReply = false
+    @State private var replyMsg: String?
     @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
 
@@ -645,6 +748,14 @@ struct ContentView: View {
                 settingsSheet
             }
             .task { await store.refresh(notifyEnabled: notifyEnabled) }
+            // 回复通知：前台每60秒查一次未读，回前台立即查；切后台随 scenePhase 变化自动停
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                while !Task.isCancelled {
+                    await KanongReplyNotice.check()
+                    try? await Task.sleep(nanoseconds: 60_000_000_000)
+                }
+            }
             .onChange(of: scenePhase) { phase in
                 if phase == .background {
                     // 切后台立刻释放大户内存，回来才不容易被系统终止
@@ -873,6 +984,50 @@ struct ContentView: View {
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
+                Section("回复通知") {
+                    HStack {
+                        Text("未读消息地址")
+                        Spacer()
+                        Text(replySaved ? "已保存" : "未保存")
+                            .foregroundColor(replySaved ? .green : .secondary)
+                    }
+                    TextField("粘贴 unReadMsg 整条地址", text: $replyInput, axis: .vertical)
+                        .lineLimit(2...4)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    HStack {
+                        Button("保存地址") {
+                            if KanongReplyNotice.save(replyInput) {
+                                replyInput = ""
+                                replySaved = true
+                                replyMsg = "已保存，只存在这台手机里"
+                                requestNotifyPermission()
+                                Task { await KanongReplyNotice.check() }
+                            } else {
+                                replyMsg = "没认出地址，要粘 unReadMsg 那条整条地址"
+                            }
+                        }
+                        Spacer()
+                        if replySaved {
+                            Button("清除", role: .destructive) { confirmClearReply = true }
+                        }
+                    }
+                    .confirmationDialog("清除已保存的未读消息地址？清了就不再提醒回复，要重新粘贴。",
+                                        isPresented: $confirmClearReply, titleVisibility: .visible) {
+                        Button("清除", role: .destructive) {
+                            KanongReplyNotice.clear()
+                            replySaved = false
+                            replyMsg = "已清除"
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+                    if let replyMsg {
+                        Text(replyMsg).font(.footnote).foregroundColor(.secondary)
+                    }
+                    Text("在 Stream 里复制 unReadMsg 整条地址粘进来。有人回复或发私信时，未读数变多就发本地通知；打开 App 时立即查，之后每分钟查一次。地址只存在这台手机的钥匙串里，不上传、不回显。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                }
                 Section("数据") {
                     HStack {
                         Text("已拉到")
@@ -917,7 +1072,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 3.6 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.7 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -930,6 +1085,7 @@ struct ContentView: View {
             }
             .onAppear {
                 cookieSaved = KanongCookie.isSaved
+                replySaved = KanongReplyNotice.isSaved
                 if notifyEnabled { requestNotifyPermission() }
             }
         }
