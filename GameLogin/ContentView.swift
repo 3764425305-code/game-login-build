@@ -5578,10 +5578,11 @@ struct ReturnActivityView: View {
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         ZStack {
                             if activeCount >= day {
-                                Circle().fill(Color(red: 0.18, green: 0.80, blue: 0.44))
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(.white)
+                                // 与记录成功同款：绿色圆圈描边+绿色勾，不是实心绿圆白勾
+                                Image(systemName: "checkmark.circle")
+                                    .resizable().scaledToFit()
+                                    .fontWeight(.semibold)
+                                    .foregroundColor(.green)
                             } else {
                                 Circle().stroke(Color.secondary.opacity(0.45), lineWidth: 1.5)
                             }
