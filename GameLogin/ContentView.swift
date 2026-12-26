@@ -4308,8 +4308,11 @@ struct ContentView: View {
 .alert(deleteAccountTitle, item: $toDelete) { account in
     Button("取消", role: .cancel) {}
     Button("确认删除", role: .destructive) {
-        // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+        // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影。
+        // iOS 27 玻璃弹窗淡出比旧系统慢，0.35 秒时弹窗还没消失、
+        // 下面行已经上移，弹窗文字和名字叠在一起（真机视频已验），
+        // 等 0.8 秒弹窗彻底没了再删行
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             store.deleteAccount(account)
         }
     }
@@ -6021,7 +6024,13 @@ struct AccountDetailView: View {
                 }
                 .alert("删除这个游戏？", item: $toDelete) { item in
                     Button("取消", role: .cancel) {}
-                    Button("确认删除", role: .destructive) { store.deleteGame(accountID: accountID, gameID: item.id) }
+                    Button("确认删除", role: .destructive) {
+                        // 同首页删账号：等弹窗彻底淡出再删行，
+                        // 免得弹窗文字和上移的行叠在一起重影
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            store.deleteGame(accountID: accountID, gameID: item.id)
+                        }
+                    }
                 } message: { item in
                     Text("「\(item.name)」在这个\(account.accountKindLabel)下的记录会删掉，删了找不回来。")
                 }
