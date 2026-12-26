@@ -5183,6 +5183,9 @@ struct GameSearchDetailView: View {
             VStack(alignment: .leading, spacing: Tokens.spaceXS) {
                 HStack(spacing: Tokens.spaceS) {
                     Text(account.name).font(.headline).lineLimit(1).layoutPriority(1)
+                    if game.isQQSpeed, let zone = game.visibleServerZone {
+                        ZoneChip(text: zone).layoutPriority(1)
+                    }
                     if game.isBlocked { BlockedChip() }
                     if game.isBanned { BannedChip() }
                     if game.isNotRegistered { NotRegisteredChip() }
@@ -5193,6 +5196,13 @@ struct GameSearchDetailView: View {
                     returnStatusChip(game: game)
                     if let tag = account.visibleCustomTag {
                         CustomTagChip(text: tag, colorName: account.customTagColor)
+                    }
+                    if game.isQQSpeed, let nick = game.visibleGameNickname {
+                        Text(nick)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
                 }
             }
@@ -5744,9 +5754,15 @@ struct RecentGamesView: View {
                                 GameIconView(name: entry.gameName,
                                              iconURL: entry.iconURL, size: 48)
                                 VStack(alignment: .leading, spacing: Tokens.spaceXS) {
-                                    Text(entry.gameName)
-                                        .font(.headline.bold()).lineLimit(1)
-                                        .minimumScaleFactor(0.7)
+                                    HStack(spacing: Tokens.spaceS) {
+                                        Text(entry.gameName)
+                                            .font(.headline.bold()).lineLimit(1)
+                                            .minimumScaleFactor(0.7)
+                                        if entry.game.isQQSpeed,
+                                           let zone = entry.game.visibleServerZone {
+                                            ZoneChip(text: zone).layoutPriority(1)
+                                        }
+                                    }
                                     HStack(spacing: Tokens.spaceXS) {
                                         if store.recentShowAccountAvatar {
                                             AvatarView(account: entry.account, size: 20)
@@ -5758,6 +5774,14 @@ struct RecentGamesView: View {
                                             .padding(.vertical, 3)
                                             .background(Color(red: 0.10, green: 0.10, blue: 0.11),
                                                         in: Capsule())
+                                        if entry.game.isQQSpeed,
+                                           let nick = entry.game.visibleGameNickname {
+                                            Text(nick)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                        }
                                     }
                                 }
                                 Spacer()
