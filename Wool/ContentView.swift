@@ -303,15 +303,59 @@ enum KanongCookie {
          kSecAttrService as String: service,
          kSecAttrAccount as String: account]
     }
+    /// 三种粘法都认：整段 cURL、Cookie:/Cookie; 开头整行、纯 Cookie 值
     static func normalize(_ raw: String) -> String {
-        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.lowercased().hasPrefix("cookie:") {
-            t = String(t.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = raw
+            .replacingOccurrences(of: "\\\r\n", with: " ")
+            .replacingOccurrences(of: "\\\n", with: " ")
+        func firstGroup(_ pattern: String, in s: String, group: Int) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+            let ns = s as NSString
+            guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)),
+                  m.numberOfRanges > group,
+                  m.range(at: group).location != NSNotFound else { return nil }
+            return ns.substring(with: m.range(at: group))
         }
-        return t.components(separatedBy: .newlines)
+        var value: String?
+        // a) cURL：-H 'Cookie: ...' / --header "Cookie; ..." / --cookie '...' / -b '...'
+        let curlPatterns: [(String, Int)] = [
+            (#"(?is)(?<![\w-])(?:-H|--header)\s+(['"])\s*cookie\s*[:;]\s*(.*?)\1"#, 2),
+            (#"(?is)(?<![\w-])(?:--cookie|-b)\s+(['"])(.*?)\1"#, 2),
+            (#"(?is)(?<![\w-])(?:--cookie|-b)\s+([^\s'"\\]+)"#, 1)
+        ]
+        for (pattern, group) in curlPatterns {
+            if let v = firstGroup(pattern, in: text, group: group), !v.isEmpty {
+                value = v
+                break
+            }
+        }
+        // b) Cookie: 或 Cookie; 开头（Stream 显示是分号）；整段请求头时截到下一个请求头之前
+        if value == nil, let rest = firstGroup(#"(?is)(?:^|\n)\s*cookie\s*[:;]\s*(.*)"#, in: text, group: 1) {
+            var v = rest
+            if let re = try? NSRegularExpression(
+                pattern: #"(?im)\n\s*(?:connection|host|accept|content-type|content-length|origin|referer|user-agent|x-requested-with|sec-fetch-[a-z-]+|accept-language|accept-encoding|priority)\s*[:;]"#) {
+                let ns = v as NSString
+                if let m = re.firstMatch(in: v, range: NSRange(location: 0, length: ns.length)) {
+                    v = ns.substring(to: m.range.location)
+                }
+            }
+            value = v
+        }
+        // c) 纯 Cookie 值
+        var t = (value ?? text)
+            .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        if let re = try? NSRegularExpression(pattern: #"\s+"#) {
+            t = re.stringByReplacingMatches(
+                in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: " ")
+        }
+        t = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.count >= 2, (t.hasPrefix("'") && t.hasSuffix("'")) || (t.hasPrefix("\"") && t.hasSuffix("\"")) {
+            t = String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+        }
+        return t
     }
     static func load() -> String? {
         var q = baseQuery
@@ -328,7 +372,7 @@ enum KanongCookie {
     @discardableResult
     static func save(_ raw: String) -> Bool {
         let text = normalize(raw)
-        guard !text.isEmpty else { return false }
+        guard text.contains("=") else { return false }
         SecItemDelete(baseQuery as CFDictionary)
         var q = baseQuery
         q[kSecValueData as String] = Data(text.utf8)
@@ -364,6 +408,9 @@ enum KanongComment {
         req.setValue("https://dai.kanongwang.com/mag/circle/v1/forum/threadViewPage?tid=\(tid)&circle_id=&themecolor=31BC9D",
                      forHTTPHeaderField: "Referer")
         req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+        // 与卡农 App 相近的通用 UA，不带设备唯一标识
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MAGAPPX|6.6.1",
+                     forHTTPHeaderField: "User-Agent")
         // circle_id=129 为 fid=169 帖子实抓值，是否固定未验证
         let fields: [(String, String)] = [
             ("source", "qiniu"), ("from_push", ""), ("tid", tid),
@@ -789,7 +836,7 @@ struct ContentView: View {
                         Text(cookieSaved ? "已保存" : "未保存")
                             .foregroundColor(cookieSaved ? .green : .secondary)
                     }
-                    TextField("粘贴整段 Cookie", text: $cookieInput, axis: .vertical)
+                    TextField("粘贴整段 cURL 或 Cookie", text: $cookieInput, axis: .vertical)
                         .lineLimit(3...5)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
@@ -800,7 +847,7 @@ struct ContentView: View {
                                 cookieSaved = true
                                 cookieMsg = "已保存，只存在这台手机里"
                             } else {
-                                cookieMsg = "先粘贴 Cookie 再保存"
+                                cookieMsg = "没认出 Cookie，复制整段 cURL 粘进来也行"
                             }
                         }
                         Spacer()
@@ -820,7 +867,7 @@ struct ContentView: View {
                     if let cookieMsg {
                         Text(cookieMsg).font(.footnote).foregroundColor(.secondary)
                     }
-                    Text("填好后在帖子详情页底部就能直接评论。Cookie 只存在这台手机的钥匙串里，不上传。过期了重新抓一份覆盖保存就行。")
+                    Text("可以复制 Stream 里那条请求的 cURL 整段粘进来，App 自动提取 Cookie；或只粘 Cookie 那一段。填好后在帖子详情页底部就能直接评论。Cookie 只存在这台手机的钥匙串里，不上传、不回显。过期了重新抓一份覆盖保存就行。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
@@ -868,7 +915,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 3.2 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.3 · 数据来自卡农已推送列表")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
