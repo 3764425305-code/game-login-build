@@ -911,6 +911,8 @@ struct BackupPayload: Codable {
     var creditCKs: [String: CKCredential]?
     // QQ 扫码登录 CK：可选，旧备份没有时照常导入
     var qqCreditCKs: [String: CKCredential]?
+    // 保存的区服名单：可选，旧备份没有时照常导入（从账号已填区服自动收）
+    var savedZones: [String]?
     var gameCount: Int { accounts.reduce(0) { $0 + $1.games.count } }
     var ckCount: Int { cks?.count ?? 0 }
     var creditCKCount: Int { creditCKs?.count ?? 0 }
@@ -1064,6 +1066,38 @@ final class AppStore: ObservableObject {
     @Published var creditAccountIDs: Set<UUID> = []
     // 已存 QQ 登录 CK 的号 id 集合（CK 本体存钥匙串，与信用分链接分开）
     @Published var qqCreditAccountIDs: Set<UUID> = []
+    // 保存的区服名单（所有游戏共用）：填区服保存时自动进名单，胶囊点选，
+    // 长按删。存本机 UserDefaults，备份导出导入带上
+    @Published var savedZones: [String] =
+        UserDefaults.standard.stringArray(forKey: "wechatGame.savedZones.v1") ?? [] {
+        didSet {
+            UserDefaults.standard.set(savedZones, forKey: "wechatGame.savedZones.v1")
+        }
+    }
+    // 固定胶囊不进名单、不能删
+    static let fixedZones = ["苹果区", "安卓区"]
+    func rememberZone(_ zone: String) {
+        let z = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !z.isEmpty, !Self.fixedZones.contains(z),
+              !savedZones.contains(z) else { return }
+        savedZones.append(z)
+    }
+    func deleteSavedZone(_ zone: String) {
+        savedZones.removeAll { $0 == zone }
+    }
+    // 把账号里已填过的区收进名单（首次打开/导入旧备份时），去重保序
+    func collectSavedZones(from source: [WeChatAccount]) {
+        var merged = savedZones
+        for account in source {
+            for game in account.games {
+                guard let z = game.visibleServerZone,
+                      !Self.fixedZones.contains(z),
+                      !merged.contains(z) else { continue }
+                merged.append(z)
+            }
+        }
+        if merged != savedZones { savedZones = merged }
+    }
     // 信用分变化通知列表（App 内小铃铛）：新的在最前面，存本机 UserDefaults
     @Published var creditNotices: [CreditChangeNotice] = CreditChangeNotice.loadAll() {
         didSet { scheduleNoticeSave() }
@@ -1396,6 +1430,7 @@ final class AppStore: ObservableObject {
     init() {
         // 只读已有本机数据；新装没有 accounts.json 时保持空列表，由用户自己添加。
         load()
+        collectSavedZones(from: accounts)
         ckAccountIDs = Set(accounts.map(\.id).filter { CKStore.load(accountID: $0) != nil })
         creditAccountIDs = Set(accounts.map(\.id).filter { CreditStore.load(accountID: $0) != nil })
         qqCreditAccountIDs = Set(accounts.map(\.id).filter { QQCreditStore.load(accountID: $0) != nil })
@@ -1665,6 +1700,7 @@ final class AppStore: ObservableObject {
         let n = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         accounts[a].games[g].serverZone = z.isEmpty ? nil : z
         accounts[a].games[g].gameNickname = n.isEmpty ? nil : n
+        if !z.isEmpty { rememberZone(z) }
     }
     func deleteGame(accountID: UUID, gameID: UUID) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
@@ -1781,7 +1817,8 @@ final class AppStore: ObservableObject {
                                     accounts: accounts, avatars: avatars,
                                     cks: cks.isEmpty ? nil : cks,
                                     creditCKs: creditCKs.isEmpty ? nil : creditCKs,
-                                    qqCreditCKs: qqCreditCKs.isEmpty ? nil : qqCreditCKs)
+                                    qqCreditCKs: qqCreditCKs.isEmpty ? nil : qqCreditCKs,
+                                    savedZones: savedZones.isEmpty ? nil : savedZones)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1852,6 +1889,18 @@ final class AppStore: ObservableObject {
                 ])
             }
             if payload.qqCreditCKs?.isEmpty == true { payload.qqCreditCKs = nil }
+        }
+        // 保存区名单逐条清理：去空白、去重、限长，坏的只丢那条
+        if let zones = payload.savedZones {
+            var seen = Set<String>()
+            payload.savedZones = zones.compactMap { raw in
+                let z = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !z.isEmpty, z.count <= 64,
+                      !AppStore.fixedZones.contains(z),
+                      seen.insert(z).inserted else { return nil }
+                return z
+            }.prefix(200).map { $0 }
+            if payload.savedZones?.isEmpty == true { payload.savedZones = nil }
         }
         // 头像坏/超限只丢那张，账号游戏照常恢复（恢复时缺头像自动置空）
         payload.avatars = payload.avatars.filter { _, avatarData in
@@ -1953,6 +2002,9 @@ final class AppStore: ObservableObject {
         creditAccountIDs = Set(restoredCreditCKs.map(\.0))
         qqCreditAccountIDs = Set(restoredQQCreditCKs.map(\.0))
         accounts = Self.migrateLegacyGameTags(restored)
+        // 区名单跟备份走：备份里的名单为准，再把账号已填的区补收进来
+        savedZones = payload.savedZones ?? []
+        collectSavedZones(from: accounts)
         for account in oldAccounts {
             if let fileName = account.avatarFileName {
                 let safeName = (fileName as NSString).lastPathComponent
@@ -5581,6 +5633,39 @@ struct ZoneChip: View {
     }
 }
 
+// 胶囊自动换行排布（区服胶囊多时折行，不挤出屏幕）
+struct ChipFlowLayout: Layout {
+    var spacing: CGFloat = 10
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews,
+                      cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > maxWidth {
+                x = 0; y += rowHeight + spacing; rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth == .infinity ? x : maxWidth,
+                      height: y + rowHeight)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX {
+                x = bounds.minX; y += rowHeight + spacing; rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
 // 手动填 QQ飞车区服/游戏名：区服点选苹果区/安卓区，也可自填（如微信106区）；
 // 游戏名文字输入。填一次记着，同步不覆盖，没打回归标签也能填
 struct EditSpeedProfileView: View {
@@ -5590,13 +5675,20 @@ struct EditSpeedProfileView: View {
     var game: GameItem
     @State private var zone = ""
     @State private var nickname = ""
+    // 胶囊名单：固定苹果/安卓 + 保存的区 + 当前手打还没保存的区
+    private var chipZones: [String] {
+        var list = AppStore.fixedZones + store.savedZones
+        let current = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty, !list.contains(current) { list.append(current) }
+        return list
+    }
 
     var body: some View {
         NavigationView {
             Form {
                 Section {
-                    HStack(spacing: 10) {
-                        ForEach(["苹果区", "安卓区"], id: \.self) { preset in
+                    ChipFlowLayout(spacing: 10) {
+                        ForEach(chipZones, id: \.self) { preset in
                             Button {
                                 Haptics.tap()
                                 zone = preset
@@ -5606,16 +5698,23 @@ struct EditSpeedProfileView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("区服：\(preset)")
-                        }
-                        if !zone.trimmingCharacters(in: .whitespaces).isEmpty,
-                           zone != "苹果区", zone != "安卓区" {
-                            ZoneChip(text: zone)
+                            .simultaneousGesture(
+                                LongPressGesture(minimumDuration: 0.6)
+                                    .onEnded { _ in
+                                        // 长按删保存的区；固定苹果/安卓不删
+                                        guard store.savedZones.contains(preset)
+                                        else { return }
+                                        Haptics.tap()
+                                        store.deleteSavedZone(preset)
+                                    })
                         }
                     }
                     .padding(.vertical, 4)
                     TextField("区服，如：微信106区", text: $zone)
                 } header: {
-                    Text("区服")
+                    Text("区服（填过的都保存，点一下选）")
+                } footer: {
+                    Text("长按胶囊删掉不要的区，苹果区、安卓区固定保留")
                 }
                 Section {
                     TextField("游戏里的名字", text: $nickname)
