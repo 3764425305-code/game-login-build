@@ -235,6 +235,8 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
     // 第二个参数是 QQ 换游戏中心凭证的诊断（成功/失败哪一步），微信为 nil
     var onLoginSuccess: ((String, String?) -> Void)?
     var onPunishedGames: (([String]) -> Void)?
+    // 处罚详情整段文案（逐条类型+游戏+结束日期），微信路径查到就回调
+    var onPunishDetail: ((String) -> Void)?
     // 微信扫码试游戏同步回调：拼好票据的接口链接、Cookie、通没通
     // 扫码跳转 URL 上抓到的游戏票据参数（uin/key/pass_ticket 等），
     // 116 只拿 Cookie 试同步真机没通，122 起抓票据拼接口再试
@@ -897,20 +899,21 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
         .then(r => r.text()).then(t => t).catch(e => '')
         """
         var done = false
-        let finish: ([String]) -> Void = { [weak self] names in
+        let finish: ([String], String?) -> Void = { [weak self] names, detail in
             guard !done else { return }
             done = true
             if !names.isEmpty { self?.onPunishedGames?(names) }
+            if let detail { self?.onPunishDetail?(detail) }
             self?.dismiss(animated: true) { [weak self] in self?.onClose?() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { finish([]) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { finish([], nil) }
         webView.evaluateJavaScript(js) { result, _ in
             guard let text = result as? String,
                   let data = text.data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let dataObj = json["data"] as? [String: Any],
                   let list = dataObj["punish_list"] as? [[String: Any]] else {
-                finish([]); return
+                finish([], nil); return
             }
             let now = Date().timeIntervalSince1970
             let names: [String] = list.compactMap { item -> String? in
@@ -921,7 +924,9 @@ final class CreditLoginViewController: UIViewController, WKNavigationDelegate, W
                 if start > 0, duration > 0, start + duration < now { return nil }
                 return name
             }
-            finish(names)
+            // 详情逐条显示（含非封号）；没处罚不回调，弹窗不加空段
+            finish(names, PunishDetail.lines(list).isEmpty ? nil
+                   : PunishDetail.text(list, bannedCount: names.count))
         }
     }
 

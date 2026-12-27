@@ -1001,6 +1001,9 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
     var kind: String?
     var oldScore: Int?
     var newScore: Int?
+    // Q币变动通知：旧/新余额，单位分（显示除100）。可选，旧数据照常解码
+    var oldQB: Int?
+    var newQB: Int?
     // 回归活跃通知逐号明细：可选，旧数据没有时照常解码
     var returnLines: [ReturnNoticeLine]?
     var date: Date = Date()
@@ -1011,6 +1014,7 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         case "creditExpired": return "\(accountName)信用分接口已失效"
         case "gameExpired": return "\(accountName)游戏查询接口已失效"
         case "returnActivity": return "QQ飞车回归活跃通知"
+        case "qbChange": return "\(accountName)Q币发生变化"
         default: return "\(accountName)信用分发生变化"
         }
     }
@@ -1020,6 +1024,12 @@ struct CreditChangeNotice: Identifiable, Codable, Equatable {
         case "gameExpired": return "请重新对接"
         case "returnActivity":
             return (returnLines ?? []).map(\.plainText).joined(separator: "\n")
+        case "qbChange":
+            let old = oldQB ?? 0, new = newQB ?? 0
+            let delta = String(format: "%.2f", Double(abs(new - old)) / 100)
+            let balance = String(format: "%.2f", Double(new) / 100)
+            return (new > old ? "增加 \(delta)" : "减少 \(delta)")
+                + "，现在余额 \(balance)"
         default: return "\(oldScore ?? 0) → \(newScore ?? 0)"
         }
     }
@@ -1101,6 +1111,48 @@ final class AppStore: ObservableObject {
             at: 0)
         if creditNotices.count > 100 {
             creditNotices.removeLast(creditNotices.count - 100)
+        }
+    }
+
+    // Q币余额落账（用户2026-12-27定）：每次同步查到都和上次存的比，
+    // 变了存一条通知（小铃铛）+ 弹本地通知，写清账号、增减、现余额；
+    // 第一次查到（没旧余额）只存不通知，没变不通知。
+    // 同号同一天同一次增减（旧→新相同）不重复存/弹，免得反复同步轰炸。
+    // qb 单位分，显示除100。
+    @MainActor
+    func applyQB(_ qb: Int, accountID: UUID) {
+        guard let a = accounts.firstIndex(where: { $0.id == accountID })
+        else { return }
+        let old = accounts[a].qbBalance
+        accounts[a].qbBalance = qb
+        guard let old, old != qb else { return }
+        pruneOldNotices()
+        let exists = creditNotices.contains {
+            $0.accountID == accountID && $0.kind == "qbChange"
+                && $0.oldQB == old && $0.newQB == qb
+                && Calendar.current.isDateInToday($0.date)
+        }
+        guard !exists else { return }
+        let notice = CreditChangeNotice(
+            accountID: accountID, accountName: accounts[a].name,
+            kind: "qbChange", oldQB: old, newQB: qb)
+        creditNotices.insert(notice, at: 0)
+        if creditNotices.count > 100 {
+            creditNotices.removeLast(creditNotices.count - 100)
+        }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = ReturnNoticePresenter.shared
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = notice.title
+            content.body = notice.subtitle
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "qbChange.\(accountID.uuidString)."
+                    + WeChatAccount.dayKey(Date()) + ".\(old)-\(qb)",
+                content: content, trigger: nil)
+            center.add(request) { _ in }
         }
     }
 
@@ -1972,9 +2024,7 @@ final class AppStore: ObservableObject {
                 }
                 do {
                     let qb = try await QQGameFetcher.fetchQB(cookie: mergedCookie)
-                    if let a = accounts.firstIndex(where: { $0.id == accountID }) {
-                        accounts[a].qbBalance = qb
-                    }
+                    applyQB(qb, accountID: accountID)
                     lastQBDiag = nil
                 } catch { lastQBDiag = "\(error)" }
                 qbSeparateIDs.remove(accountID)
@@ -1994,9 +2044,8 @@ final class AppStore: ObservableObject {
             } catch {
                 qbSeparateIDs.insert(accountID)
                 // 信用分失效也单独查一次Q币
-                if let qb = try? await QQGameFetcher.fetchQB(cookie: cookie),
-                   let a = accounts.firstIndex(where: { $0.id == accountID }) {
-                    accounts[a].qbBalance = qb
+                if let qb = try? await QQGameFetcher.fetchQB(cookie: cookie) {
+                    applyQB(qb, accountID: accountID)
                 }
                 guard let credential = CreditStore.load(accountID: accountID) else {
                     throw error
@@ -2062,9 +2111,7 @@ final class AppStore: ObservableObject {
             throw CreditError.noLink
         }
         let qb = try await QQGameFetcher.fetchQB(cookie: cookie)
-        if let a = accounts.firstIndex(where: { $0.id == accountID }) {
-            accounts[a].qbBalance = qb
-        }
+        applyQB(qb, accountID: accountID)
         lastQBDiag = nil
         return qb
     }
@@ -6210,7 +6257,7 @@ struct AccountDetailView: View {
                         Task { @MainActor in
                             do {
                                 let score = try await store.syncCredit(accountID: account.id)
-                                creditMessage = "信用分同步好了：\(score)" + (store.lastPunishDiag.map { "，\($0)" } ?? "")
+                                creditMessage = "信用分同步好了：\(score)" + (store.lastPunishDiag.map { "\n\($0)" } ?? "")
                             } catch {
                                 creditMessage = (store.hasQQCredit(accountID: account.id)
                                     ? "信用分授权时间过期，请重新扫码授权"
@@ -9766,6 +9813,41 @@ enum QQCreditStore {
     }
 }
 
+// 处罚详情文案（用户2026-12-27要具体的）：punish_list 逐条
+// 「类型 游戏名 · 结束 yyyy-MM-dd」，结束=start_stmp+duration；
+// start/duration 缺失或为0写「结束时间未知」，不猜永久。
+// 已过期（结束时间已过）的不列，免得把结束的处罚当当前处罚。
+// 非封号处罚（禁言/扣分等）也列。QQ/微信两条查询路径共用。
+enum PunishDetail {
+    static func lines(_ list: [[String: Any]]) -> [String] {
+        let now = Date().timeIntervalSince1970
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return list.compactMap { item -> String? in
+            let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
+            let duration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
+            if start > 0, duration > 0, start + duration < now { return nil }
+            let type = (item["type"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 } ?? "处罚"
+            let game = (item["game_name"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 } ?? "未知游戏"
+            let end = (start > 0 && duration > 0)
+                ? "结束 " + fmt.string(
+                    from: Date(timeIntervalSince1970: start + duration))
+                : "结束时间未知"
+            return "\(type) \(game) · \(end)"
+        }
+    }
+
+    // 弹窗整段：首行计数，下面逐条详情
+    static func text(_ list: [[String: Any]], bannedCount: Int) -> String {
+        let detail = lines(list)
+        return (["处罚\(detail.count)条 封号\(bannedCount)个"] + detail)
+            .joined(separator: "\n")
+    }
+}
+
 enum QQCreditFetcher {
     // 处罚查询：返回当前生效封号的游戏名（wx.gamesafe.qq.com，抓包确认的接口）
     static func fetchPunishedGames(cookie: String) async -> ([String], String) {
@@ -9798,7 +9880,7 @@ enum QQCreditFetcher {
             if start > 0, duration > 0, start + duration < now { return nil }
             return name
         }
-        return (names, "处罚\(list.count)条 封号\(names.count)个")
+        return (names, PunishDetail.text(list, bannedCount: names.count))
     }
 
     static let creditURL =
@@ -11061,6 +11143,7 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
     let vc = CreditLoginViewController(platform: platform)
     vc.modalPresentationStyle = .fullScreen
     var pendingMessage: String?
+    var pendingPunishDetail: String?
     vc.onLoginSuccess = { cookie, diagnostic in
         Task { @MainActor in
             do {
@@ -11076,8 +11159,10 @@ func presentCreditLogin(platform: CreditLoginViewController.Platform,
     vc.onPunishedGames = { names in
         Task { @MainActor in store.applyPunishedGames(names, accountID: accountID) }
     }
+    vc.onPunishDetail = { detail in pendingPunishDetail = detail }
     vc.onClose = {
-        if let pendingMessage { onMessage(pendingMessage) }
+        let parts = [pendingMessage, pendingPunishDetail].compactMap { $0 }
+        if !parts.isEmpty { onMessage(parts.joined(separator: "\n")) }
     }
     guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene }).first,
