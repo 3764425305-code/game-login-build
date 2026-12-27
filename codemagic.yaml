@@ -24,7 +24,7 @@ workflows:
           test -n "$APP"
           OUT_DIR="$CM_BUILD_DIR/dist" bash tools/package.sh "$APP"
           VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$APP/Info.plist")"
-          cp "dist/液态玻璃助手-${VERSION}.ipa" "$CM_BUILD_DIR/LiquidGlassHelper-unsigned.ipa"
+          cp "dist/LiquidGlass-${VERSION}.ipa" "$CM_BUILD_DIR/LiquidGlassHelper-unsigned.ipa"
           ls -lh "$CM_BUILD_DIR/LiquidGlassHelper-unsigned.ipa"
     artifacts:
       - LiquidGlassHelper-unsigned.ipa
