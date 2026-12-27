@@ -12211,6 +12211,8 @@ struct GameBillBinding: Identifiable, Codable, Equatable {
     var accountID: UUID?
     var accountName: String
     var lastSyncAt: Date?
+    // 上次同步失败（多半接口过期）：胶囊变红提醒重抓。可选，旧数据照常读
+    var lastSyncFailed: Bool?
 }
 
 struct GameBillRecord: Identifiable, Codable, Equatable {
@@ -12554,6 +12556,7 @@ extension AppStore {
             try GameBillStore.save(credential, bindingID: gameBillBindings[index].id)
             gameBillBindings[index].accountID = accountID
             gameBillBindings[index].accountName = name
+            gameBillBindings[index].lastSyncFailed = false
         } else {
             let binding = GameBillBinding(accountID: accountID, accountName: name)
             try GameBillStore.save(credential, bindingID: binding.id)
@@ -12577,6 +12580,7 @@ extension AppStore {
             let binding = gameBillBindings[index]
             guard let credential = GameBillStore.load(bindingID: binding.id) else {
                 failures.append("\(binding.accountName)：接口没了，重新粘贴一次")
+                gameBillBindings[index].lastSyncFailed = true
                 continue
             }
             do {
@@ -12587,7 +12591,9 @@ extension AppStore {
                     added += 1
                 }
                 gameBillBindings[index].lastSyncAt = Date()
+                gameBillBindings[index].lastSyncFailed = false
             } catch {
+                gameBillBindings[index].lastSyncFailed = true
                 failures.append("\(binding.accountName)：\(error.localizedDescription)")
             }
         }
@@ -12607,6 +12613,8 @@ struct GameBillView: View {
     @State private var syncing = false
     @State private var message: String?
     @State private var toDelete: GameBillBinding?
+    // 点号胶囊只看这个号的记录，再点恢复全部；汇总卡始终全部账号
+    @State private var selectedAccount: String?
     // 汇总与分组只在记录变化时算一次，滑动不重算
     @State private var totalFen = 0
     @State private var todayFen = 0
@@ -12644,6 +12652,9 @@ struct GameBillView: View {
             if c.year == nowC.year && c.month == nowC.month {
                 month += fen
                 if c.day == nowC.day { today += fen }
+            }
+            if let selectedAccount, record.accountName != selectedAccount {
+                continue
             }
             let day = String(format: "%04d-%02d-%02d",
                              c.year ?? 0, c.month ?? 0, c.day ?? 0)
@@ -12725,34 +12736,69 @@ struct GameBillView: View {
             }
             if !store.gameBillBindings.isEmpty {
                 Section {
-                    ForEach(store.gameBillBindings) { binding in
-                        HStack(spacing: 10) {
-                            Image(systemName: "yensign.circle.fill")
-                                .foregroundColor(Color(red: 1, green: 0.36, blue: 0.62))
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(binding.accountName)
-                                    .font(.body.weight(.semibold))
-                                Text(binding.lastSyncAt.map {
-                                    "上次同步 " + Self.timeText($0)
-                                } ?? "还没同步")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Button(role: .destructive) {
+                    // 横排小胶囊自动换行：10个号两三行，不占地方。
+                    // 点胶囊只看这个号记录，再点恢复全部；长按删接口；
+                    // 上次同步失败（接口过期）胶囊变红
+                    ChipFlowLayout(spacing: 8) {
+                        ForEach(store.gameBillBindings) { binding in
+                            let expired = binding.lastSyncFailed == true
+                            let selected = selectedAccount == binding.accountName
+                            Button {
                                 Haptics.tap()
-                                toDelete = binding
+                                selectedAccount = selected ? nil : binding.accountName
+                                refresh()
                             } label: {
-                                Image(systemName: "trash")
+                                HStack(spacing: 5) {
+                                    Image(systemName: "yensign.circle.fill")
+                                        .font(.caption)
+                                    Text(binding.accountName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    if expired {
+                                        Text("过期")
+                                            .font(.caption2.weight(.bold))
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .foregroundColor(expired || selected
+                                                 ? .white : .primary)
+                                .background(expired ? Color.red
+                                            : selected
+                                            ? Color(red: 1, green: 0.36, blue: 0.62)
+                                            : Tokens.cardBackground(dark: colorScheme == .dark),
+                                            in: Capsule())
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("删除\(binding.accountName)的接口")
+                            .buttonStyle(PressSpringButtonStyle(scale: 0.95))
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    Haptics.tap()
+                                    toDelete = binding
+                                } label: {
+                                    Label("删除这个接口", systemImage: "trash")
+                                }
+                            }
+                            .accessibilityLabel("\(binding.accountName)接口\(expired ? "已过期" : "")，点按只看这个号记录，长按删除")
                         }
-                        .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                     }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 } header: {
-                    Text("已绑接口（\(store.gameBillBindings.count)个号）")
+                    Text("已绑接口（\(store.gameBillBindings.count)个号）\(selectedAccount.map { " · 只看\($0)" } ?? "")")
                         .textCase(nil)
+                }
+            }
+            if let selectedAccount, groups.isEmpty,
+               !store.gameBillRecords.isEmpty {
+                Section {
+                    Text("\(selectedAccount)还没有现金记录，点同步领取记录拉一次")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
             }
             if store.gameBillRecords.isEmpty {
@@ -12862,7 +12908,11 @@ struct GameBillView: View {
             Button("取消", role: .cancel) { toDelete = nil }
             Button("确认删除", role: .destructive) {
                 if let binding = toDelete {
+                    if selectedAccount == binding.accountName {
+                        selectedAccount = nil
+                    }
                     store.deleteGameBillBinding(binding)
+                    refresh()
                 }
                 toDelete = nil
             }
@@ -12920,13 +12970,6 @@ struct GameBillView: View {
         }
     }
 
-    private static func timeText(_ date: Date) -> String {
-        let cal = Calendar.current
-        let c = cal.dateComponents([.month, .day, .hour, .minute], from: date)
-        let clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-        return cal.isDateInToday(date) ? "今天 \(clock)"
-            : "\(c.month ?? 0)月\(c.day ?? 0)日 \(clock)"
-    }
 }
 
 // 添加接口：粘贴 cURL + 点选已有账号（也可手动打名字）
