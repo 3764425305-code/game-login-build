@@ -12835,9 +12835,13 @@ struct GameBillView: View {
             ListBottomSpacer()
         }
         .cardList()
-        .pageBackground()
+        // 整页不透明底：转场时不透出首页内容重叠
+        .background(Tokens.pageBackground(dark: colorScheme == .dark)
+            .ignoresSafeArea())
         .navigationTitle("游戏账单")
         .navigationBarTitleDisplayMode(.inline)
+        // 导航栏底色与页面同色不透明，转场时首页左上角按钮不透出来变淡
+        .background(NavigationBarBackgroundFix(dark: colorScheme == .dark))
         .task {
             // 等推入转场走完再算汇总分组，进页不卡；记录变化仍即时刷新
             try? await Task.sleep(nanoseconds: 350_000_000)
