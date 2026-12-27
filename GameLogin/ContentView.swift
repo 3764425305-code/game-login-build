@@ -9873,7 +9873,7 @@ enum QQCreditFetcher {
         }
         let now = Date().timeIntervalSince1970
         let names: [String] = list.compactMap { item -> String? in
-            guard (item["type"] as? String) == "封号",
+            guard ((item["type"] as? String)?.contains("封号") ?? false),
                   let name = item["game_name"] as? String, !name.isEmpty else { return nil }
             let start = (item["start_stmp"] as? NSNumber)?.doubleValue ?? 0
             let duration = (item["duration"] as? NSNumber)?.doubleValue ?? 0
