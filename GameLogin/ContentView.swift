@@ -12990,6 +12990,14 @@ struct AddGameBillBindingView: View {
         return manualName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // 哪个号接了接口：按账号ID对，手动打名绑的按名字对
+    private var boundAccountIDs: Set<UUID> {
+        Set(store.gameBillBindings.compactMap { $0.accountID })
+    }
+    private var boundAccountNames: Set<String> {
+        Set(store.gameBillBindings.map { $0.accountName })
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -13010,30 +13018,45 @@ struct AddGameBillBindingView: View {
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     } else {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(store.accounts) { account in
-                                    Button {
-                                        Haptics.tap()
-                                        selectedAccountID = account.id
-                                        manualName = ""
-                                    } label: {
+                        // 全部账号自动换行显示：已接带✓已接，没接灰一点
+                        let boundIDs = boundAccountIDs
+                        let boundNames = boundAccountNames
+                        ChipFlowLayout(spacing: 8) {
+                            ForEach(store.accounts) { account in
+                                let bound = boundIDs.contains(account.id)
+                                    || boundNames.contains(account.name)
+                                let selected = selectedAccountID == account.id
+                                Button {
+                                    Haptics.tap()
+                                    selectedAccountID = account.id
+                                    manualName = ""
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if bound {
+                                            Image(systemName: "checkmark")
+                                                .font(.caption.weight(.bold))
+                                        }
                                         Text(account.name)
                                             .font(.subheadline.weight(.semibold))
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 8)
-                                            .foregroundColor(selectedAccountID == account.id
-                                                             ? .white : .primary)
-                                            .background(selectedAccountID == account.id
-                                                        ? Color(red: 1, green: 0.36, blue: 0.62)
-                                                        : Tokens.secondaryButtonBackground(dark: colorScheme == .dark),
-                                                        in: Capsule())
+                                        Text(bound ? "已接" : "没接")
+                                            .font(.caption2.weight(.semibold))
+                                            .opacity(0.75)
                                     }
-                                    .buttonStyle(PressSpringButtonStyle(scale: 0.95))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .foregroundColor(selected ? .white
+                                                     : bound ? .primary : .secondary)
+                                    .background(selected
+                                                ? Color(red: 1, green: 0.36, blue: 0.62)
+                                                : bound
+                                                ? Tokens.satisfiedGreen.opacity(0.15)
+                                                : Tokens.secondaryButtonBackground(dark: colorScheme == .dark).opacity(0.6),
+                                                in: Capsule())
                                 }
+                                .buttonStyle(PressSpringButtonStyle(scale: 0.95))
                             }
-                            .padding(.vertical, 4)
                         }
+                        .padding(.vertical, 4)
                     }
                     TextField("或手动打名字", text: $manualName)
                         .onChange(of: manualName) { value in
@@ -13042,7 +13065,7 @@ struct AddGameBillBindingView: View {
                 } header: {
                     Text("这个接口是哪个号的").textCase(nil)
                 } footer: {
-                    Text("同号已有接口时保存会覆盖换新，旧账单记录不丢。")
+                    Text("带✓已接的是已接接口的号，灰色没接的是还没接。同号已有接口时保存会覆盖换新，旧账单记录不丢。")
                 }
                 if let errorText {
                     Section {
