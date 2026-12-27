@@ -12804,25 +12804,6 @@ struct GameBillView: View {
                         .listRowSeparator(.hidden)
                 }
             }
-            if store.gameBillRecords.isEmpty {
-                Section {
-                    VStack(spacing: 8) {
-                        Image(systemName: "yensign.circle")
-                            .font(.largeTitle)
-                            .foregroundColor(.secondary)
-                        Text(store.gameBillBindings.isEmpty
-                             ? "先添加接口：Stream 抓 myorder 复制为 cURL，粘贴进来绑上账号"
-                             : "点同步领取记录，自动翻页拉完")
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 24)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                }
-            }
             ForEach(groups, id: \.day) { group in
                 Section {
                     ForEach(group.records) { record in
@@ -13014,8 +12995,6 @@ struct AddGameBillBindingView: View {
                         .textInputAutocapitalization(.never)
                 } header: {
                     Text("粘贴 myorder 整条 cURL").textCase(nil)
-                } footer: {
-                    Text("微信打开领取记录页，Stream 抓 myorder 请求，复制为 cURL 粘进来。钥匙只存手机钥匙串，不显示。")
                 }
                 Section {
                     // 只显示微信号，QQ号不显示（领取记录是微信的）
