@@ -4489,15 +4489,18 @@ struct ContentView: View {
               NavigationLink {
                   GameBillView()
               } label: {
-                  HStack(spacing: 5) {
+                  HStack(spacing: 4) {
                       Image(systemName: "yensign.circle.fill")
+                          .font(.footnote.weight(.semibold))
                           .foregroundColor(Color(red: 1, green: 0.36, blue: 0.62))
                       Text("游戏账单")
-                          .font(.subheadline.weight(.semibold))
+                          .font(.footnote.weight(.semibold))
                           .foregroundColor(.primary)
+                          .lineLimit(1)
                   }
-                  .padding(.horizontal, 12)
-                  .padding(.vertical, 7)
+                  .fixedSize(horizontal: true, vertical: false)
+                  .padding(.horizontal, 10)
+                  .frame(height: 32)
                   .background(Tokens.cardBackground(dark: colorScheme == .dark),
                               in: Capsule())
                   .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
@@ -12604,35 +12607,57 @@ struct GameBillView: View {
     @State private var todayFen = 0
     @State private var monthFen = 0
     @State private var pendingFen = 0
+    // 行文字在 refresh 预计算好，滑动渲染只读字符串，不查数组不算时间
+    struct BillRow: Identifiable {
+        let id: String
+        let appName: String
+        let subtitle: String
+        let amountText: String?
+        let isPending: Bool
+    }
     @State private var groups: [(day: String, title: String, fen: Int,
-                                 records: [GameBillRecord])] = []
+                                 records: [BillRow])] = []
+    @State private var recordCount = 0
 
     private func refresh() {
         let cal = Calendar.current
         let now = Date()
         var total = 0, today = 0, month = 0, pending = 0
         let pendingApps = Set(store.gameBillPendingApps)
-        var byDay: [String: (title: String, fen: Int, records: [GameBillRecord])] = [:]
+        var byDay: [String: (title: String, fen: Int, records: [BillRow])] = [:]
         var order: [String] = []
+        // 今天/本月只算一次年月日，每条只拆一次日期，不反复问日历
+        let nowC = cal.dateComponents([.year, .month, .day], from: now)
         for record in store.gameBillRecords {
             // 待到账游戏的现金不计已到账，单独汇总
             let isPending = pendingApps.contains(record.appName)
             let fen = isPending ? 0 : (record.amountFen ?? 0)
             if isPending { pending += record.amountFen ?? 0 }
             total += fen
-            if cal.isDate(record.date, inSameDayAs: now) { today += fen }
-            if cal.isDate(record.date, equalTo: now, toGranularity: .month) {
+            let c = cal.dateComponents([.year, .month, .day, .hour, .minute],
+                                       from: record.date)
+            if c.year == nowC.year && c.month == nowC.month {
                 month += fen
+                if c.day == nowC.day { today += fen }
             }
-            let day = WeChatAccount.dayKey(record.date)
+            let day = String(format: "%04d-%02d-%02d",
+                             c.year ?? 0, c.month ?? 0, c.day ?? 0)
             if byDay[day] == nil {
-                let c = cal.dateComponents([.month, .day], from: record.date)
                 byDay[day] = ("\(c.month ?? 0)月\(c.day ?? 0)日", 0, [])
                 order.append(day)
             }
             byDay[day]?.fen += fen
-            byDay[day]?.records.append(record)
+            let clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+            byDay[day]?.records.append(BillRow(
+                id: record.id,
+                appName: record.appName,
+                subtitle: "\(record.accountName) · \(record.prizeName) · \(clock)",
+                amountText: record.amountFen.map {
+                    "+\(GameBillParser.moneyText($0))"
+                },
+                isPending: isPending))
         }
+        recordCount = store.gameBillRecords.count
         totalFen = total; todayFen = today; monthFen = month
         pendingFen = pending
         groups = order.sorted(by: >).map {
@@ -12753,7 +12778,7 @@ struct GameBillView: View {
                                     Text(record.appName)
                                         .font(.body.weight(.semibold))
                                         .lineLimit(1)
-                                    if store.gameBillPendingApps.contains(record.appName) {
+                                    if record.isPending {
                                         Text("待到账")
                                             .font(.caption2.weight(.bold))
                                             .foregroundColor(.white)
@@ -12762,16 +12787,16 @@ struct GameBillView: View {
                                             .background(Color.orange, in: Capsule())
                                     }
                                 }
-                                Text("\(record.accountName) · \(record.prizeName) · \(Self.clockText(record.date))")
+                                Text(record.subtitle)
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                             }
                             Spacer()
-                            if let fen = record.amountFen {
-                                Text("+\(GameBillParser.moneyText(fen))")
+                            if let amountText = record.amountText {
+                                Text(amountText)
                                     .font(.body.weight(.bold))
-                                    .foregroundColor(store.gameBillPendingApps.contains(record.appName)
+                                    .foregroundColor(record.isPending
                                                      ? Color.orange
                                                      : Color(red: 0.13, green: 0.72, blue: 0.35))
                             }
@@ -12779,7 +12804,7 @@ struct GameBillView: View {
                         .padding(.vertical, 3)
                         .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
                         .contextMenu {
-                            if store.gameBillPendingApps.contains(record.appName) {
+                            if record.isPending {
                                 Button {
                                     Haptics.tap()
                                     store.toggleGameBillPending(appName: record.appName)
@@ -12813,7 +12838,11 @@ struct GameBillView: View {
         .pageBackground()
         .navigationTitle("游戏账单")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { refresh() }
+        .task {
+            // 等推入转场走完再算汇总分组，进页不卡；记录变化仍即时刷新
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if !Task.isCancelled { refresh() }
+        }
         .onChange(of: store.gameBillRecords) { _ in refresh() }
         .onChange(of: store.gameBillPendingApps) { _ in refresh() }
         .sheet(isPresented: $showAdd) { AddGameBillBindingView() }
@@ -12843,7 +12872,7 @@ struct GameBillView: View {
             HStack(spacing: 14) {
                 Text("今天 ¥\(GameBillParser.moneyText(todayFen))")
                 Text("本月 ¥\(GameBillParser.moneyText(monthFen))")
-                Text("共 \(store.gameBillRecords.count) 条")
+                Text("共 \(recordCount) 条")
             }
             .font(.footnote.weight(.semibold))
             .foregroundColor(.white.opacity(0.9))
@@ -12881,10 +12910,6 @@ struct GameBillView: View {
         }
     }
 
-    private static func clockText(_ date: Date) -> String {
-        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
-        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-    }
     private static func timeText(_ date: Date) -> String {
         let cal = Calendar.current
         let c = cal.dateComponents([.month, .day, .hour, .minute], from: date)
