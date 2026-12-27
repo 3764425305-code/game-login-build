@@ -1,3 +1,4 @@
+import AudioToolbox
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -364,6 +365,18 @@ struct IfaceDef: Identifiable {
     var autoTest: Bool   // 诊断 D 不进自动测
 }
 
+// 前台挂机时失效通知也弹横幅+响声（系统默认前台不展示）
+final class NotifyPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotifyPresenter()
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler:
+            @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .sound, .list])
+    }
+}
+
 struct ContentView: View {
     @State private var platform = "QQ"
     @State private var cookies: [String: String] = [:]
@@ -449,6 +462,8 @@ struct ContentView: View {
             .padding(20)
         }
         .onAppear {
+            UNUserNotificationCenter.current().delegate =
+                NotifyPresenter.shared
             load()
             UIApplication.shared.isIdleTimerDisabled = autoOn
         }
@@ -508,7 +523,7 @@ struct ContentView: View {
                     status = "自动测已关。"
                 }
             }
-            Text("QQ和微信两页一起测，顺序一个个测，切页不影响。某接口第一次失败就标记失效、不再测它，其他继续。")
+            Text("QQ和微信两页一起测，顺序一个个测，切页不影响。某接口第一次失败就标记失效、不再测它，其他继续；失效时会发通知并响一声、震一下。")
                 .font(.body).foregroundColor(.secondary)
             Text("测的时候保持测试版打开、别划掉，iOS后台不保证自动测。插电挂着测，自动测开着时屏幕会常亮。")
                 .font(.body.bold()).foregroundColor(.orange)
@@ -644,6 +659,9 @@ struct ContentView: View {
     }
 
     private func requestNotify() {
+        // 权限被拒不影响测：前台提示音+震动照样响
+        UNUserNotificationCenter.current().delegate =
+            NotifyPresenter.shared
         UNUserNotificationCenter.current()
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -653,10 +671,13 @@ struct ContentView: View {
         content.title = "信用分接口失效"
         content.body = "\(p == "QQ" ? "QQ" : "微信")"
             + "\(iface.title)第一次失败，已标记失效。"
-        content.sound = .default
+        content.sound = UNNotificationSound.default
         let request = UNNotificationRequest(
             identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+        // 前台挂机也听得见：系统提示音+震动（通知权限被拒也响）
+        AudioServicesPlaySystemSound(1007)   // 系统提示音
+        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
     }
 
     private func presentScan() {
