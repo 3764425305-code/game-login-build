@@ -185,6 +185,8 @@ struct DetailView: View {
     var isFav: Bool = false
     var onToggleFav: () -> Void = {}
     var onRead: () -> Void = {}
+    var sourceText: String = "来源：卡农"
+    var hasOfficialEntry: Bool = false
     @State private var fav = false
     @State private var detail: ThreadDetail?
     @State private var loading = true
@@ -224,6 +226,12 @@ struct DetailView: View {
                     }
                     .font(.caption)
                     .foregroundColor(.secondary)
+                    HStack(spacing: 7) {
+                        keyTag(sourceText, WoolTheme.orange)
+                        if hasOfficialEntry {
+                            keyTag("含官方入口", WoolTheme.pink)
+                        }
+                    }
                 }
 
                 if loading {
@@ -626,6 +634,219 @@ struct DetailView: View {
             ocrText = parts.isEmpty ? "AI没认出字" : parts.joined(separator: "\n")
         } catch {
             ocrText = "AI认图失败，稍后再试"
+        }
+    }
+}
+
+/// 羊毛助手活动详情：摘要字段 + 参与步骤 + 官方入口/详情页按钮，无评论栏。
+/// 全文规则不在本地存，点详情页去网页看。
+struct AssistantDetailView: View {
+    let item: AssistantItem
+    var isFav: Bool = false
+    var onToggleFav: () -> Void = {}
+    var onRead: () -> Void = {}
+    @State private var fav = false
+    @State private var copied = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        if !item.discount.isEmpty {
+                            Text(item.discount)
+                                .font(.system(size: 28, weight: .heavy, design: .rounded))
+                                .foregroundColor(WoolTheme.amount)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                        }
+                        if !item.institution.isEmpty {
+                            keyTag(item.institution, WoolTheme.orange, big: true)
+                        }
+                    }
+                    Text(item.title.isEmpty ? "（无标题）" : item.title)
+                        .font(.title3.bold())
+                    HStack(spacing: 7) {
+                        keyTag("来源：羊毛助手", WoolTheme.pink)
+                        if item.hasOfficial {
+                            keyTag("含官方入口", WoolTheme.orange)
+                        }
+                    }
+                }
+
+                if !item.summary.isEmpty {
+                    sectionTitle("活动摘要")
+                    Text(item.summary)
+                        .font(.body)
+                        .textSelection(.enabled)
+                }
+
+                sectionTitle("活动信息")
+                VStack(alignment: .leading, spacing: 8) {
+                    infoRow("机构", item.institution)
+                    infoRow("地区", item.region)
+                    infoRow("渠道", item.channel)
+                    infoRow("卡种", item.cardType)
+                    infoRow("优惠", item.discount)
+                    infoRow("有效期", validityText)
+                }
+
+                if !item.participation.isEmpty {
+                    sectionTitle("参与步骤")
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(steps.enumerated()), id: \.offset) { index, step in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("\(index + 1)")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.white)
+                                    .frame(width: 20, height: 20)
+                                    .background(Circle().fill(WoolTheme.gradient))
+                                Text(step)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    if let official = item.officialURL {
+                        Link(destination: official) {
+                            Label("打开官方入口", systemImage: "checkmark.seal.fill")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(WoolTheme.gradient))
+                                .shadow(color: WoolTheme.pink.opacity(0.3), radius: 7, y: 3)
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                    HStack(spacing: 10) {
+                        if let detail = item.detailURL {
+                            Link(destination: detail) {
+                                Label("打开详情页", systemImage: "arrow.up.right")
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(WoolTheme.gradient)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 11)
+                                    .background(Capsule().fill(WoolTheme.orange.opacity(0.12)))
+                                    .overlay(Capsule().stroke(WoolTheme.orange.opacity(0.22), lineWidth: 1))
+                            }
+                            .buttonStyle(PressableStyle())
+                        }
+                        Button {
+                            UIPasteboard.general.string = item.title
+                            copied = true
+                            Task {
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                copied = false
+                            }
+                        } label: {
+                            Label(copied ? "已复制" : "复制活动名", systemImage: "doc.on.doc.fill")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(WoolTheme.gradient)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Capsule().fill(WoolTheme.orange.opacity(0.12)))
+                                .overlay(Capsule().stroke(WoolTheme.orange.opacity(0.22), lineWidth: 1))
+                        }
+                        .buttonStyle(PressableStyle())
+                    }
+                }
+
+                Text("活动规则、名额和截止时间以官方规则为准，参加前先看官方入口确认。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(Color(.secondarySystemGroupedBackground))
+            .cornerRadius(18)
+            .shadow(color: .black.opacity(0.04), radius: 8, y: 2)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("活动详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    fav.toggle()
+                    onToggleFav()
+                } label: {
+                    Image(systemName: fav ? "star.fill" : "star")
+                        .foregroundColor(WoolTheme.orange)
+                }
+            }
+        }
+        .onAppear { fav = isFav }
+        .task {
+            // 转场完成后再标已读，避免点击瞬间改列表状态打断 push
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            onRead()
+        }
+    }
+
+    private var validityText: String {
+        let deadline = AssistantDate.deadlineText(validTo: item.validTo,
+                                                  validToDays: item.validToDays,
+                                                  today: AssistantDate.todayDays())
+        switch (item.validFrom.isEmpty, item.validTo.isEmpty) {
+        case (false, false):
+            return deadline.isEmpty ? "\(item.validFrom) 至 \(item.validTo)"
+                : "\(item.validFrom) 至 \(item.validTo)（\(deadline)）"
+        case (true, false):
+            return deadline.isEmpty ? "至 \(item.validTo)" : "至 \(item.validTo)（\(deadline)）"
+        case (false, true):
+            return "\(item.validFrom) 起"
+        case (true, true):
+            return ""
+        }
+    }
+
+    private var steps: [String] {
+        item.participation
+            .components(separatedBy: "→")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        Group {
+            if !value.isEmpty {
+                HStack(alignment: .top, spacing: 10) {
+                    Text(label)
+                        .font(.subheadline.bold())
+                        .foregroundColor(.secondary)
+                        .frame(width: 52, alignment: .leading)
+                    Text(value)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+    }
+
+    private func keyTag(_ text: String, _ color: Color, big: Bool = false) -> some View {
+        Text(text)
+            .font(big ? .system(size: 14, weight: .bold) : .caption.bold())
+            .foregroundColor(color)
+            .padding(.horizontal, big ? 10 : 8)
+            .padding(.vertical, big ? 5 : 4)
+            .background(Capsule().fill(color.opacity(0.12)))
+            .overlay(Capsule().stroke(color.opacity(0.2), lineWidth: 1))
+            .lineLimit(1)
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(WoolTheme.gradient)
+                .frame(width: 4, height: 17)
+            Text(text).font(.headline)
         }
     }
 }

@@ -106,8 +106,6 @@ final class WoolStore: ObservableObject {
     @Published var loading = false
     @Published var errorText: String?
     @Published var lastUpdated: Date?
-    @Published var linkCount = 0
-    @Published var qrCount = 0
     @Published var highlights: [String: WoolHighlight] = [:]
     @Published var bankTids: Set<String> = []
     @Published var gameTids: Set<String> = []
@@ -116,9 +114,25 @@ final class WoolStore: ObservableObject {
     @Published var toastText: String?
     @Published var readTids: Set<String> = []
     @Published var favTids: Set<String> = []
+    // 羊毛助手数据源（与卡农并行，卡农现有推送/评论/回复通知不动）
+    @Published var assistantItems: [AssistantItem] = []
+    @Published var assistantGeneratedAt = ""
+    @Published var assistantFetchedAt: Date?
+    @Published var newAssistantIds: Set<String> = []
+    /// 跨源去重预计算结果：隐藏的羊毛条目 / 合并徽标的卡农帖 / 合并带官方入口的卡农帖
+    @Published var hiddenAssistantIds: Set<String> = []
+    @Published var mergedKanongTids: Set<String> = []
+    @Published var mergedOfficialTids: Set<String> = []
+    private var assistantMaxId = ""
+    private var assistantSeenIds: Set<String> = []
+    private var assistantLoaded = false
+    private var assistantBusy = false
+    private var dedupToken = 0
     private var toastToken = 0
 
+    /// key：卡农用 tid，羊毛助手用 a-<id>
     func markRead(_ tid: String) {
+        if tid.hasPrefix("a-") { newAssistantIds.remove(String(tid.dropFirst(2))) }
         guard !readTids.contains(tid) else { return }
         readTids.insert(tid)
         newTids.remove(tid)
@@ -128,26 +142,32 @@ final class WoolStore: ObservableObject {
     func clearSaved(days: Int?) {
         guard let days else {
             DetailCache.clearAll()
+            AssistantFeed.clearCacheFile()
+            UserDefaults.standard.removeObject(forKey: "assistantFetchedAt")
             items = []; newTids = []; readTids = []; favTids = []
             highlights = [:]; timeTexts = [:]; authors = [:]
             bankTids = []; gameTids = []
-            linkCount = 0; qrCount = 0; lastUpdated = nil
+            lastUpdated = nil
+            assistantItems = []; assistantGeneratedAt = ""; assistantFetchedAt = nil
+            assistantMaxId = ""; assistantSeenIds = []; newAssistantIds = []
+            hiddenAssistantIds = []; mergedKanongTids = []; mergedOfficialTids = []
             return
         }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
         let kept = items.filter { favTids.contains($0.tid) || ($0.date ?? .distantFuture) >= cutoff }
         items = kept
         let c = precompute(kept)
-        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
+        highlights = c.0; timeTexts = c.1; authors = c.2; bankTids = c.3; gameTids = c.4
         WoolStorage.save(kept, "items.json")
         DetailCache.clearOlderThan(days: days, fav: favTids)
+        scheduleDedup()
     }
     func toggleFav(_ tid: String) {
         if favTids.contains(tid) { favTids.remove(tid) } else { favTids.insert(tid) }
         WoolStorage.saveMarks(read: readTids, fav: favTids)
     }
 
-    private func precompute(_ list: [WoolItem]) -> (Int, Int, [String: WoolHighlight], [String: String], [String: String], Set<String>, Set<String>) {
+    private func precompute(_ list: [WoolItem]) -> ([String: WoolHighlight], [String: String], [String: String], Set<String>, Set<String>) {
         var hl: [String: WoolHighlight] = [:]; var tt: [String: String] = [:]; var au: [String: String] = [:]
         // 分类板块一次算好存集合，筛选时直接查，不逐行跑关键词（防卡）
         var bank: Set<String> = []; var game: Set<String> = []
@@ -161,7 +181,7 @@ final class WoolStore: ObservableObject {
             tt[it.tid] = WoolDate.text(it.date)
             if let a = UserDefaults.standard.string(forKey: "author_\(it.tid)") { au[it.tid] = a }
         }
-        return (list.filter(\.hasLink).count, list.filter(\.hasQr).count, hl, tt, au, bank, game)
+        return (hl, tt, au, bank, game)
     }
 
     private let listURL = URL(string: "https://app.kiko.loc.cc:8443/api/kanong/pushed")!
@@ -180,7 +200,7 @@ final class WoolStore: ObservableObject {
         if !cached.isEmpty {
             items = cached
             let c = precompute(cached)
-            linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
+            highlights = c.0; timeTexts = c.1; authors = c.2; bankTids = c.3; gameTids = c.4
         }
     }
 
@@ -199,7 +219,7 @@ final class WoolStore: ObservableObject {
     func restorePrecompute() {
         guard highlights.isEmpty, !items.isEmpty else { return }
         let c = precompute(items)
-        linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
+        highlights = c.0; timeTexts = c.1; authors = c.2; bankTids = c.3; gameTids = c.4
     }
     func refresh(notifyEnabled: Bool, force: Bool = false, minInterval: TimeInterval = 60) async {
         if loading { return }
@@ -240,7 +260,7 @@ final class WoolStore: ObservableObject {
                 if !seen.isEmpty { newTids.formUnion(fresh.map(\.tid)) }
                 if let c {
                     items = list
-                    linkCount = c.0; qrCount = c.1; highlights = c.2; timeTexts = c.3; authors = c.4; bankTids = c.5; gameTids = c.6
+                    highlights = c.0; timeTexts = c.1; authors = c.2; bankTids = c.3; gameTids = c.4
                 }
                 errorText = nil
                 lastUpdated = Date()
@@ -252,6 +272,7 @@ final class WoolStore: ObservableObject {
             // 预取默认关（省内存防后台被杀），点开详情再拉
             UserDefaults.standard.set(Array(list.map(\.tid).prefix(1200)), forKey: seenKey)
             WoolStorage.save(list, "items.json")
+            if changed { scheduleDedup() }
         } catch {
             var tx = Transaction(); tx.disablesAnimations = true
             withTransaction(tx) {
@@ -291,6 +312,102 @@ final class WoolStore: ObservableObject {
             center.add(UNNotificationRequest(
                 identifier: "wool-more-\(Int(Date().timeIntervalSince1970))",
                 content: content, trigger: nil))
+        }
+    }
+
+    // MARK: - 羊毛助手数据源
+
+    /// 打开 App / 回前台时调：先后台读本地缓存，再看距上次拉取是否超过 6 小时，
+    /// 超过才后台下载解析（9.5MB，不卡界面）；拉取失败保留上次缓存。
+    /// 数据源开关关着时只读缓存不拉取（关只隐藏不删本地）。
+    func startAssistant(notifyEnabled: Bool, sourceEnabled: Bool) async {
+        if assistantBusy { return }
+        assistantBusy = true
+        defer { assistantBusy = false }
+        if !assistantLoaded {
+            let cache = await Task.detached(priority: .utility) {
+                AssistantFeed.loadCache()
+            }.value
+            assistantLoaded = true
+            if let cache {
+                assistantItems = cache.items
+                assistantGeneratedAt = cache.generatedAt
+                assistantMaxId = cache.maxId
+                assistantSeenIds = Set(cache.seenIds)
+                if cache.fetchedAt > 0 {
+                    assistantFetchedAt = Date(timeIntervalSince1970: cache.fetchedAt)
+                }
+                scheduleDedup()
+            }
+        }
+        guard sourceEnabled else { return }
+        let last = assistantFetchedAt
+            ?? (UserDefaults.standard.object(forKey: "assistantFetchedAt") as? Double)
+                .map { Date(timeIntervalSince1970: $0) }
+        if let last, !assistantItems.isEmpty,
+           Date().timeIntervalSince(last) < 6 * 3600 { return }
+        guard let fetched = await AssistantFeed.fetch() else { return }
+        let now = Date()
+        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: "assistantFetchedAt")
+        assistantFetchedAt = now
+        // generatedAt + 最大 id 没变：不重复处理（不换列表、不去重、不通知），只更新拉取时间
+        if !assistantItems.isEmpty,
+           fetched.generatedAt == assistantGeneratedAt,
+           fetched.maxId == assistantMaxId {
+            persistAssistantCache()
+            return
+        }
+        // 首次拉取建基线不通知；之后只对新增 id 且通过默认过滤
+        // （非信用卡、全国/广西、未过期）的发一条汇总通知，同一活动不重复通知
+        let isBaseline = assistantSeenIds.isEmpty
+        let today = AssistantDate.todayDays()
+        let eligible = fetched.items.filter {
+            !assistantSeenIds.contains($0.id)
+                && !$0.isCredit && $0.regionKind != 2 && $0.validToDays >= today
+        }
+        if !isBaseline, notifyEnabled, !eligible.isEmpty {
+            AssistantFeed.notify(eligible)
+            newAssistantIds.formUnion(eligible.map(\.id))
+        }
+        assistantSeenIds.formUnion(fetched.items.map(\.id))
+        if assistantSeenIds.count > 10000 {
+            assistantSeenIds = Set(fetched.items.map(\.id))
+        }
+        assistantItems = fetched.items
+        assistantGeneratedAt = fetched.generatedAt
+        assistantMaxId = fetched.maxId
+        persistAssistantCache()
+        scheduleDedup()
+    }
+
+    private func persistAssistantCache() {
+        let cache = AssistantCache(
+            generatedAt: assistantGeneratedAt,
+            maxId: assistantMaxId,
+            fetchedAt: assistantFetchedAt?.timeIntervalSince1970 ?? 0,
+            seenIds: Array(assistantSeenIds),
+            items: assistantItems)
+        Task.detached(priority: .utility) { AssistantFeed.saveCache(cache) }
+    }
+
+    /// 跨源去重后台预计算，结果存集合，列表行只查集合不重算
+    func scheduleDedup() {
+        dedupToken += 1
+        let token = dedupToken
+        let kanong = items
+        let assistant = assistantItems
+        guard !kanong.isEmpty, !assistant.isEmpty else {
+            hiddenAssistantIds = []; mergedKanongTids = []; mergedOfficialTids = []
+            return
+        }
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                AssistantFeed.dedup(kanong: kanong, assistant: assistant)
+            }.value
+            guard token == dedupToken else { return }
+            hiddenAssistantIds = result.hiddenAssistantIds
+            mergedKanongTids = result.mergedKanongTids
+            mergedOfficialTids = result.mergedOfficialTids
         }
     }
 }
@@ -583,10 +700,15 @@ struct PressableStyle: ButtonStyle {
 struct ContentView: View {
     @StateObject private var store = WoolStore()
     @AppStorage("notifyEnabled") private var notifyEnabled = true
+    @AppStorage("kanongSourceEnabled") private var kanongSourceEnabled = true
+    @AppStorage("assistantSourceEnabled") private var assistantSourceEnabled = true
+    @AppStorage("showCreditActivities") private var showCreditActivities = false
     @State private var filter: WoolFilter = .all
+    @State private var sourceFilter: SourceFilter = .all
+    @State private var flyOnly = false
     @State private var search = ""
     @State private var showSettings = false
-    @State private var selected: WoolItem?
+    @State private var selected: FeedEntry?
     @State private var visibleCount = 100
     @State private var confirmClear = false
     @State private var cookieInput = ""
@@ -597,32 +719,93 @@ struct ContentView: View {
     @State private var replySaved = false
     @State private var confirmClearReply = false
     @State private var replyMsg: String?
-    @Namespace private var filterNS
     @Environment(\.scenePhase) private var scenePhase
 
-    private var shown: [WoolItem] {
-        store.items.filter { item in
+    /// 基础条目：数据源开关 + 跨源去重隐藏 + 羊毛默认过滤
+    /// （信用卡默认隐藏、地方默认隐藏点「可飞」才显示、过期隐藏）。
+    /// 只查预计算字段/集合，不解析日期不跑正则，滚动不卡。
+    private func baseEntries(today: Int) -> [FeedEntry] {
+        var out: [FeedEntry] = []
+        out.reserveCapacity(store.items.count + store.assistantItems.count)
+        if kanongSourceEnabled {
+            for item in store.items { out.append(.kanong(item)) }
+        }
+        if assistantSourceEnabled {
+            for a in store.assistantItems {
+                if kanongSourceEnabled, store.hiddenAssistantIds.contains(a.id) { continue }
+                if a.isCredit, !showCreditActivities { continue }
+                if a.regionKind == 2, !flyOnly { continue }
+                if a.validToDays < today { continue }
+                out.append(.assistant(a))
+            }
+        }
+        return out
+    }
+
+    /// 分类/来源/搜索叠加筛选，两源混合按时间倒序
+    private func shownEntries(_ base: [FeedEntry]) -> [FeedEntry] {
+        let list = base.filter { entry in
             switch filter {
             case .all: break
-            case .bank: if !store.bankTids.contains(item.tid) { return false }
-            case .game: if !store.gameTids.contains(item.tid) { return false }
-            case .link: if !item.hasLink { return false }
-            case .qr: if !item.hasQr { return false }
+            case .bank:
+                // 羊毛助手条目只进银行分类，不进游戏
+                if case .kanong(let item) = entry,
+                   !store.bankTids.contains(item.tid) { return false }
+            case .game:
+                switch entry {
+                case .kanong(let item):
+                    if !store.gameTids.contains(item.tid) { return false }
+                case .assistant: return false
+                }
+            case .link: if !entry.hasLink { return false }
+            case .qr: if !entry.hasQr { return false }
             }
-            if !search.isEmpty && !item.title.localizedCaseInsensitiveContains(search) {
-                return false
+            switch sourceFilter {
+            case .all: break
+            case .kanong:
+                if case .assistant = entry { return false }
+            case .assistant:
+                // 合并过的卡农帖也算羊毛助手来源
+                if case .kanong(let item) = entry,
+                   !store.mergedKanongTids.contains(item.tid) { return false }
+            case .official:
+                switch entry {
+                case .assistant(let a):
+                    if !a.hasOfficial { return false }
+                case .kanong(let item):
+                    if !store.mergedOfficialTids.contains(item.tid) { return false }
+                }
+            }
+            if !search.isEmpty {
+                switch entry {
+                case .kanong(let item):
+                    if !item.title.localizedCaseInsensitiveContains(search) { return false }
+                case .assistant(let a):
+                    if !a.title.localizedCaseInsensitiveContains(search),
+                       !a.institution.localizedCaseInsensitiveContains(search) { return false }
+                }
             }
             return true
         }
+        return list.sorted { $0.timeKey > $1.timeKey }
     }
 
     var body: some View {
-        NavigationStack {
+        let today = AssistantDate.todayDays()
+        let base = baseEntries(today: today)
+        let shown = shownEntries(base)
+        var linkTotal = 0
+        var qrTotal = 0
+        for entry in base {
+            if entry.hasLink { linkTotal += 1 }
+            if entry.hasQr { qrTotal += 1 }
+        }
+        return NavigationStack {
             VStack(spacing: 0) {
 
-                if let errorText = store.errorText, store.items.isEmpty {
-                    headerCard
-                    filterBar
+                if let errorText = store.errorText, base.isEmpty {
+                    headerCard(total: base.count, linkCount: linkTotal, qrCount: qrTotal)
+                    filterSection
                     Spacer()
                     Text(errorText).foregroundColor(.secondary)
                     Button {
@@ -640,31 +823,34 @@ struct ContentView: View {
                     .padding(.top, 10)
                     Spacer()
                 } else if shown.isEmpty && !store.loading {
-                    headerCard
-                    filterBar
+                    headerCard(total: base.count, linkCount: linkTotal, qrCount: qrTotal)
+                    filterSection
                     Spacer()
-                    Text(store.items.isEmpty ? "正在拉羊毛…" : "没有符合的羊毛")
+                    Text(base.isEmpty
+                         ? (kanongSourceEnabled || assistantSourceEnabled
+                            ? "正在拉羊毛…" : "两个数据源都关了，去设置里打开")
+                         : "没有符合的羊毛")
                         .foregroundColor(.secondary)
                     Spacer()
                 } else {
                     List {
-                        headerCard
+                        headerCard(total: base.count, linkCount: linkTotal, qrCount: qrTotal)
                             .id("wool-header")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
-                        filterBar
+                        filterSection
                             .id("wool-filter")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                             .listRowBackground(Color.clear)
-                        ForEach(Array(shown.prefix(visibleCount))) { item in
+                        ForEach(Array(shown.prefix(visibleCount))) { entry in
                             // 稳妥导航：整行按钮只设选中项，不在点击瞬间改任何列表状态
                             // （旧版 simultaneousGesture 改已读触发列表重绘，会打断 push 转场、点不进去）
                             Button {
-                                selected = item
+                                selected = entry
                             } label: {
-                                row(item)
+                                entryRow(entry, today: today)
                             }
                             .buttonStyle(.plain)
                             .listRowSeparator(.hidden)
@@ -695,7 +881,14 @@ struct ContentView: View {
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                     .background(Color(.systemGroupedBackground))
-                    .refreshable { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
+                    .refreshable {
+                        // 羊毛助手仍守 6 小时规则（9.5MB 不跟下拉硬拉），后台查不挡刷新动画
+                        Task {
+                            await store.startAssistant(notifyEnabled: notifyEnabled,
+                                                       sourceEnabled: assistantSourceEnabled)
+                        }
+                        await store.refresh(notifyEnabled: notifyEnabled, force: true)
+                    }
                 }
             }
             .navigationTitle("羊毛监控")
@@ -704,15 +897,40 @@ struct ContentView: View {
             .navigationDestination(isPresented: Binding(
                 get: { selected != nil },
                 set: { if !$0 { selected = nil } })) {
-                if let item = selected {
-                    DetailView(item: item,
-                               isFav: store.favTids.contains(item.tid),
-                               onToggleFav: { store.toggleFav(item.tid) },
-                               onRead: { store.markRead(item.tid) })
+                if let entry = selected {
+                    switch entry {
+                    case .kanong(let item):
+                        DetailView(item: item,
+                                   isFav: store.favTids.contains(item.tid),
+                                   onToggleFav: { store.toggleFav(item.tid) },
+                                   onRead: { store.markRead(item.tid) },
+                                   sourceText: store.mergedKanongTids.contains(item.tid)
+                                       && assistantSourceEnabled
+                                       ? "来源：卡农·羊毛助手" : "来源：卡农",
+                                   hasOfficialEntry: store.mergedOfficialTids.contains(item.tid))
+                    case .assistant(let a):
+                        AssistantDetailView(item: a,
+                                            isFav: store.favTids.contains("a-\(a.id)"),
+                                            onToggleFav: { store.toggleFav("a-\(a.id)") },
+                                            onRead: { store.markRead("a-\(a.id)") })
+                    }
                 }
             }
             .onChange(of: filter) { _ in visibleCount = 100 }
+            .onChange(of: sourceFilter) { _ in visibleCount = 100 }
+            .onChange(of: flyOnly) { _ in visibleCount = 100 }
             .onChange(of: search) { _ in visibleCount = 100 }
+            .onChange(of: kanongSourceEnabled) { _ in visibleCount = 100 }
+            .onChange(of: showCreditActivities) { _ in visibleCount = 100 }
+            .onChange(of: assistantSourceEnabled) { on in
+                visibleCount = 100
+                if on {
+                    Task {
+                        await store.startAssistant(notifyEnabled: notifyEnabled,
+                                                   sourceEnabled: true)
+                    }
+                }
+            }
             .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标题，比如农行")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -747,7 +965,14 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) {
                 settingsSheet
             }
-            .task { await store.refresh(notifyEnabled: notifyEnabled) }
+            .task {
+                // 羊毛助手后台读缓存/按 6 小时规则拉取，与卡农刷新并行不互相挡
+                Task {
+                    await store.startAssistant(notifyEnabled: notifyEnabled,
+                                               sourceEnabled: assistantSourceEnabled)
+                }
+                await store.refresh(notifyEnabled: notifyEnabled)
+            }
             // 回复通知：前台每60秒查一次未读，回前台立即查；切后台随 scenePhase 变化自动停
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -764,15 +989,18 @@ struct ContentView: View {
                     store.restorePrecompute()
                     // 回前台轻量恢复：5分钟内不重拉全量，手动刷新不受影响
                     Task { await store.refresh(notifyEnabled: notifyEnabled, minInterval: 300) }
+                    // 羊毛助手距上次拉取超 6 小时才拉
+                    Task {
+                        await store.startAssistant(notifyEnabled: notifyEnabled,
+                                                   sourceEnabled: assistantSourceEnabled)
+                    }
                 }
             }
         }
     }
 
-    private var headerCard: some View {
-        let linkCount = store.linkCount
-        let qrCount = store.qrCount
-        return VStack(alignment: .leading, spacing: 9) {
+    private func headerCard(total: Int, linkCount: Int, qrCount: Int) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
                 Text("羊")
                     .font(.system(size: 19, weight: .heavy, design: .rounded))
@@ -780,12 +1008,13 @@ struct ContentView: View {
                     .frame(width: 40, height: 40)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("今日羊毛 \(store.items.count) 条")
+                    Text("今日羊毛 \(total) 条")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
-                    Text(store.items.isEmpty ? "正在拉取…" : "最新 \(WoolDate.text(store.items.first?.date))")
+                    Text(headerSubtitle)
                         .font(.caption)
                         .foregroundColor(.white.opacity(0.85))
+                        .lineLimit(1)
                 }
                 Spacer()
                 ProgressView().tint(.white).controlSize(.small).frame(width: 18, height: 18).opacity(store.loading ? 1 : 0)
@@ -859,6 +1088,75 @@ struct ContentView: View {
         .padding(.vertical, 10)
     }
 
+    private var headerSubtitle: String {
+        if store.items.isEmpty, store.assistantItems.isEmpty { return "正在拉取…" }
+        var parts: [String] = []
+        if let first = store.items.first {
+            parts.append("卡农最新 \(WoolDate.text(first.date))")
+        }
+        if !store.assistantGeneratedAt.isEmpty {
+            parts.append("羊毛助手数据 \(store.assistantGeneratedAt) 更新")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 分类条 + 来源筛选行（全部来源/卡农/羊毛助手/官方 + 可飞）
+    private var filterSection: some View {
+        VStack(spacing: 0) {
+            filterBar
+            sourceBar
+        }
+    }
+
+    private var sourceBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SourceFilter.allCases, id: \.self) { s in
+                    sourceChip(text: s.rawValue, icon: s.icon,
+                               selected: sourceFilter == s) {
+                        sourceFilter = s
+                    }
+                }
+                // 可飞：地方活动默认隐藏，点开才显示，再点取消
+                sourceChip(text: "可飞", icon: "paperplane.fill",
+                           selected: flyOnly) {
+                    flyOnly.toggle()
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func sourceChip(text: String, icon: String, selected: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 12, weight: .bold))
+                Text(text).font(.subheadline.bold())
+                if selected {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy))
+                }
+            }
+            .foregroundColor(selected ? .white : .secondary)
+            .padding(.horizontal, 13)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(selected
+                ? AnyShapeStyle(WoolTheme.gradient)
+                : AnyShapeStyle(Color(.secondarySystemGroupedBackground))))
+            .overlay(Capsule().stroke(Color.primary.opacity(0.05), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private func entryRow(_ entry: FeedEntry, today: Int) -> some View {
+        switch entry {
+        case .kanong(let item): return AnyView(row(item))
+        case .assistant(let a): return AnyView(assistantRow(a, today: today))
+        }
+    }
+
     private func row(_ item: WoolItem) -> some View {
         let hl = store.highlights[item.tid] ?? HighlightExtractor.extract(title: item.title)
         return HStack(alignment: .top, spacing: 10) {
@@ -900,11 +1198,94 @@ struct ContentView: View {
                     }
                     if store.favTids.contains(item.tid) { tag("已收藏", icon: "star.fill", WoolTheme.orange) }
                     if store.readTids.contains(item.tid) { tag("已看", icon: "eye", .secondary) }
-                    if item.hasLink { tag("有链接", icon: "link", WoolTheme.orange) }
-                    if item.hasQr { tag("有二维码", icon: "qrcode", WoolTheme.pink) }
                 }
                 .font(.caption)
                 .foregroundColor(.secondary)
+                HStack(spacing: 7) {
+                    if store.mergedKanongTids.contains(item.tid), assistantSourceEnabled {
+                        tag("来源：卡农·羊毛助手", icon: "newspaper.fill", WoolTheme.orange)
+                    } else {
+                        tag("来源：卡农", icon: "newspaper.fill", WoolTheme.orange)
+                    }
+                    if store.mergedOfficialTids.contains(item.tid) {
+                        tag("含官方入口", icon: "checkmark.seal.fill", WoolTheme.pink)
+                    }
+                    if item.hasLink { tag("有链接", icon: "link", WoolTheme.orange) }
+                    if item.hasQr { tag("有二维码", icon: "qrcode", WoolTheme.pink) }
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.secondary.opacity(0.6))
+        }
+        .padding(15)
+        .contentShape(Rectangle())
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(Color(.secondarySystemGroupedBackground)))
+    }
+
+    private func assistantRow(_ a: AssistantItem, today: Int) -> some View {
+        let isRead = store.readTids.contains("a-\(a.id)")
+        let deadline = AssistantDate.deadlineText(validTo: a.validTo,
+                                                  validToDays: a.validToDays,
+                                                  today: today)
+        return HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    if store.newAssistantIds.contains(a.id) {
+                        Text("新")
+                            .font(.caption2.bold())
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(WoolTheme.gradient))
+                    }
+                    if !a.discount.isEmpty {
+                        Text(a.discount)
+                            .font(.system(size: 20, weight: .heavy, design: .rounded))
+                            .foregroundColor(WoolTheme.amount)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                    }
+                    if !a.institution.isEmpty {
+                        tag(a.institution, icon: "building.2", WoolTheme.orange, big: true)
+                            .lineLimit(1)
+                    }
+                }
+                Text(a.title.isEmpty ? "（无标题）" : a.title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(isRead ? .secondary : .primary)
+                    .lineSpacing(2)
+                    .lineLimit(2)
+                HStack(spacing: 7) {
+                    if !a.region.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "mappin").font(.system(size: 11))
+                            Text(a.region).lineLimit(1)
+                        }
+                    }
+                    if !deadline.isEmpty {
+                        HStack(spacing: 3) {
+                            Image(systemName: "clock").font(.system(size: 11))
+                            Text(deadline).lineLimit(1)
+                        }
+                    }
+                    if store.favTids.contains("a-\(a.id)") {
+                        tag("已收藏", icon: "star.fill", WoolTheme.orange)
+                    }
+                    if isRead { tag("已看", icon: "eye", .secondary) }
+                }
+                .font(.caption)
+                .foregroundColor(.secondary)
+                HStack(spacing: 7) {
+                    tag("来源：羊毛助手", icon: "pawprint.fill", WoolTheme.pink)
+                    if a.hasOfficial {
+                        tag("含官方入口", icon: "checkmark.seal.fill", WoolTheme.orange)
+                    }
+                    if a.isCredit { tag("信用卡", icon: "creditcard", .secondary) }
+                }
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
@@ -941,6 +1322,21 @@ struct ContentView: View {
                     Text("打开 App 或下拉刷新发现新羊毛时会发本地通知。iOS 侧载 App 后台会被系统限制，不能保证关着 App 也实时推送；微信推送照常不受影响。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                }
+                Section("数据源") {
+                    Toggle("卡农帖子", isOn: $kanongSourceEnabled)
+                    Toggle("羊毛助手活动", isOn: $assistantSourceEnabled)
+                    Toggle("显示信用卡活动", isOn: $showCreditActivities)
+                    Text("关掉某个数据源只是不显示，本地数据不删。信用卡活动默认不显示，打开后羊毛助手的信用卡活动也进列表。地方活动默认不显示，点列表顶部「可飞」才显示。羊毛助手数据打开 App 时距上次拉取超过 6 小时才更新。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    if !store.assistantGeneratedAt.isEmpty {
+                        HStack {
+                            Text("羊毛助手数据更新")
+                            Spacer()
+                            Text(store.assistantGeneratedAt).foregroundColor(.secondary)
+                        }
+                    }
                 }
                 Section("卡农评论") {
                     HStack {
@@ -1032,15 +1428,16 @@ struct ContentView: View {
                     HStack {
                         Text("已拉到")
                         Spacer()
-                        Text("\(store.items.count) 条").foregroundColor(.secondary)
+                        Text("卡农 \(store.items.count) 条 · 羊毛助手 \(store.assistantItems.count) 条")
+                            .foregroundColor(.secondary)
                     }
                     HStack {
                         Text("本地保存")
                         Spacer()
-                        Text("列表 \(store.items.count) 条 · 已看 \(store.readTids.count) · 收藏 \(store.favTids.count)")
+                        Text("已看 \(store.readTids.count) · 收藏 \(store.favTids.count)")
                             .foregroundColor(.secondary)
                     }
-                    Text("抓到的列表和看过的详情都存在手机本地，关 App 重开还在，断网能看。不会自动删，只在你点清除时删；最多留列表 600 条、详情 200 条防爆存储。")
+                    Text("抓到的列表和看过的详情都存在手机本地，关 App 重开还在，断网能看。不会自动删，只在你点清除时删；卡农列表最多留 600 条、详情 200 条防爆存储，羊毛助手只存活动摘要。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                     HStack {
@@ -1060,6 +1457,10 @@ struct ContentView: View {
                             store.clearSaved(days: nil)
                             showSettings = false
                             Task { await store.refresh(notifyEnabled: notifyEnabled, force: true) }
+                            Task {
+                                await store.startAssistant(notifyEnabled: notifyEnabled,
+                                                           sourceEnabled: assistantSourceEnabled)
+                            }
                         }
                         Button("取消", role: .cancel) {}
                     }
@@ -1072,7 +1473,7 @@ struct ContentView: View {
                     }
                 }
                 Section("关于") {
-                    Text("羊毛监控 3.7 · 数据来自卡农已推送列表")
+                    Text("羊毛监控 3.8 · 数据来自卡农已推送列表与羊毛助手")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

@@ -158,6 +158,9 @@ enum HighlightExtractor {
         return s.trimmingCharacters(in: CharacterSet(charactersIn: " ，,。！!#"))
     }
 
+    /// 平台/机构短名（跨源去重用，只查平台不跑金额等正则）
+    static func platformName(in s: String) -> String? { platform(in: s) }
+
     private static func platform(in s: String) -> String? {
         for (k, v) in platforms where s.contains(k) { return v }
         if let g = groups("([\\u4e00-\\u9fa5]{2,4}(?:银行|农商))", in: s), let first = g.first {
