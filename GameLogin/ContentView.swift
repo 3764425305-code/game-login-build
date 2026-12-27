@@ -4262,7 +4262,7 @@ struct ContentView: View {
     .toolbar((searchFocused || keyboardVisible) ? .hidden : .visible, for: .tabBar)
     }
 
-    // 首页右上角小铃铛：有未读信用分变化时带红色数字角标
+    // 首页右上角小铃铛：有未读信用分变化时带红色数字角标（静止显示，不做动画，免得铃铛扭动）
     private var creditBellButton: some View {
         Button {
             Haptics.tap()
@@ -4281,14 +4281,10 @@ struct ContentView: View {
                         .padding(.horizontal, 5)
                         .frame(minWidth: 18, minHeight: 18)
                         .background(Capsule().fill(Color.red))
-                        .contentTransition(.numericText())
                         .offset(x: 6, y: -2)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
                 }
             }
             .contentShape(Rectangle())
-            .animation(.spring(response: 0.35, dampingFraction: 0.55),
-                       value: store.unreadCreditNoticeCount)
         }
         .buttonStyle(PressSpringButtonStyle(scale: 0.88))
         .accessibilityLabel(store.unreadCreditNoticeCount > 0
