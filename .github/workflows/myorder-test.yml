@@ -1,0 +1,23 @@
+name: MyOrder Test IPA
+
+on:
+  push:
+    branches: [myorder-test]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned IPA
+        run: |
+          set -e
+          xcodebuild -project GameLogin.xcodeproj -scheme GameLogin -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/GameLogin.xcarchive" archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -r "$RUNNER_TEMP/GameLogin.xcarchive/Products/Applications/GameLogin.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP" && zip -r "$GITHUB_WORKSPACE/MyOrderTest-unsigned.ipa" Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MyOrderTest-unsigned
+          path: MyOrderTest-unsigned.ipa
