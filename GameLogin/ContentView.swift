@@ -4500,14 +4500,21 @@ struct ContentView: View {
             Button { showAdd = true } label: {
                 Label("添加账号", systemImage: "plus.circle.fill")
                     .font(.headline)
-                    .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
+                    .foregroundColor(.primary)
                     .padding(.horizontal, 22).padding(.vertical, 11)
-                    .primaryGlass(kind: .rounded(Tokens.buttonRadius))
+                    // 玻璃按钮：iOS 26+ 真 Liquid Glass，低版本仿玻璃
+                    // （adaptiveGlass 内部已分流），不用主题渐变底
+                    .adaptiveGlass(tint: nil,
+                                   fallback: Tokens.cardBackground(dark: colorScheme == .dark),
+                                   kind: .capsule)
             }
             .buttonStyle(PressSpringButtonStyle())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Tokens.spaceXL)
+        // 空状态整体往上提：居中太靠下（下面还有导航胶囊占位），
+        // 上移后落在屏幕上半部，视觉重心更稳
+        .offset(y: -80)
     }
 
     func accountRow(_ account: WeChatAccount,
