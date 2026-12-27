@@ -12272,51 +12272,88 @@ enum GameBillError: LocalizedError {
 }
 
 enum GameBillParser {
-    // 粘贴整条 myorder cURL：取地址、-H 头、-b Cookie、方法与请求体
+    // 粘贴整条 myorder cURL：按 shell 规则切词（同 MyOrderTest 真机抓通版），
+    // 取地址、-H 头、-b Cookie、方法与请求体。
+    // Host/Content-Length/Accept-Encoding 不存：手动设 Accept-Encoding 会让
+    // URLSession 不自动解 gzip，返回压缩字节解析失败误报过期（203 的毛病）。
     static func parseCurl(_ text: String) throws -> GameBillCredential {
-        let urlPattern = #"https://game\.weixin\.qq\.com[^\s'"\\]*myorder[^\s'"\\]*"#
-        guard let regex = try? NSRegularExpression(pattern: urlPattern),
-              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-              let range = Range(m.range, in: text) else {
-            throw GameBillError.human("没认出领取记录接口，把 Stream 里 myorder 那条整条复制为 cURL 再粘贴")
-        }
+        let tokens = tokenize(text)
+        var urlString: String?
         var headers: [String: String] = [:]
-        let headerPattern = #"-H\s+['"]([^:'"]+):\s*([^'"]*)['"]"#
-        if let hr = try? NSRegularExpression(pattern: headerPattern) {
-            for match in hr.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-                if let kr = Range(match.range(at: 1), in: text),
-                   let vr = Range(match.range(at: 2), in: text) {
-                    let key = String(text[kr]).trimmingCharacters(in: .whitespaces)
-                    if key.lowercased() != "content-length" {
-                        headers[key] = String(text[vr]).trimmingCharacters(in: .whitespaces)
+        var method: String?
+        var body: String?
+        var i = 0
+        while i < tokens.count {
+            let t = tokens[i]
+            switch t {
+            case "-H", "--header":
+                if i + 1 < tokens.count, let idx = tokens[i + 1].firstIndex(of: ":") {
+                    let name = String(tokens[i + 1][..<idx])
+                        .trimmingCharacters(in: .whitespaces)
+                    let value = String(tokens[i + 1][tokens[i + 1].index(after: idx)...])
+                        .trimmingCharacters(in: .whitespaces)
+                    if !["host", "content-length", "accept-encoding"]
+                        .contains(name.lowercased()) {
+                        headers[name] = value
                     }
+                    i += 1
+                }
+            case "-b", "--cookie":
+                if i + 1 < tokens.count { headers["Cookie"] = tokens[i + 1]; i += 1 }
+            case "-X", "--request":
+                if i + 1 < tokens.count { method = tokens[i + 1].uppercased(); i += 1 }
+            case "-d", "--data", "--data-raw", "--data-binary", "--data-ascii":
+                if i + 1 < tokens.count { body = tokens[i + 1]; i += 1 }
+            case "--url":
+                if i + 1 < tokens.count { urlString = tokens[i + 1]; i += 1 }
+            default:
+                if urlString == nil, t.hasPrefix("https://"), t.contains("myorder") {
+                    urlString = t
                 }
             }
+            i += 1
         }
-        let cookiePattern = #"(?:-b|--cookie)\s+['"]([^'"]*)['"]"#
-        if headers.keys.first(where: { $0.lowercased() == "cookie" }) == nil,
-           let cr = try? NSRegularExpression(pattern: cookiePattern),
-           let cm = cr.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-           let vr = Range(cm.range(at: 1), in: text) {
-            headers["Cookie"] = String(text[vr])
+        guard let urlString, urlString.contains("game.weixin.qq.com") else {
+            throw GameBillError.human("没认出领取记录接口，把 Stream 里 myorder 那条整条复制为 cURL 再粘贴")
         }
-        var method = "GET"
-        let methodPattern = #"(?:-X|--request)\s+['"]?([A-Za-z]+)"#
-        if let mr = try? NSRegularExpression(pattern: methodPattern),
-           let mm = mr.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-           let vr = Range(mm.range(at: 1), in: text) {
-            method = String(text[vr]).uppercased()
+        return GameBillCredential(url: urlString, headers: headers,
+                                  method: method ?? (body == nil ? "GET" : "POST"),
+                                  body: body)
+    }
+
+    // 按 shell 规则切词：单/双引号内不拆，反斜杠续行与 \& 还原
+    static func tokenize(_ text: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var quote: Character?
+        var escaped = false
+        for ch in text {
+            if escaped {
+                if ch != "\n" { current.append(ch) }
+                escaped = false
+                continue
+            }
+            if ch == "\\", quote != "'" { escaped = true; continue }
+            if let q = quote {
+                if ch == q { quote = nil } else { current.append(ch) }
+                continue
+            }
+            if ch == "'" || ch == "\"" { quote = ch; continue }
+            if ch.isWhitespace {
+                if !current.isEmpty { tokens.append(current); current = "" }
+                continue
+            }
+            current.append(ch)
         }
-        var body: String?
-        let bodyPattern = #"(?:--data(?:-raw|-binary)?|-d)\s+['"]([^'"]*)['"]"#
-        if let br = try? NSRegularExpression(pattern: bodyPattern),
-           let bm = br.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-           let vr = Range(bm.range(at: 1), in: text) {
-            body = String(text[vr])
-            if method == "GET" { method = "POST" }
-        }
-        return GameBillCredential(url: String(text[range]), headers: headers,
-                                  method: method, body: body)
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
+    }
+
+    // 只留现金奖品：名字带现金/红包/立减金且金额能解析，zeny币道具装备不进账单
+    static func isCashPrize(_ prizeName: String) -> Bool {
+        guard amountFen(from: prizeName) != nil else { return false }
+        return prizeName.contains("现金") || prizeName.contains("红包")
+            || prizeName.contains("立减金")
     }
 
     // 金额从奖品名解析：1元现金 / 0.1元现金 / 5毛 / 5角；解析不到返回 nil
@@ -12346,6 +12383,7 @@ enum GameBillFetcher {
     static func fetchAll(credential: GameBillCredential,
                          accountName: String) async throws -> [GameBillRecord] {
         var records: [GameBillRecord] = []
+        var rawSeen = 0
         var cursor: String? = "0"
         var seenCursors: Set<String> = []
         var total: Int?
@@ -12355,40 +12393,61 @@ enum GameBillFetcher {
             let page = try await fetchPage(credential: credential, cursor: current,
                                            accountName: accountName)
             records.append(contentsOf: page.records)
+            rawSeen += page.rawCount
             if let t = page.total { total = t }
-            if let total, records.count >= total { break }
-            if page.records.isEmpty { break }
+            if let total, rawSeen >= total { break }
+            if page.rawCount == 0 { break }
             cursor = page.nextCursor
             if cursor == nil || cursor == "0" || cursor == "" { break }
         }
         return records
     }
 
+    // 地址只换 cursor 值，其余原样不动：URLComponents 重组会改 key 编码
+    static func urlString(_ original: String, cursor: String) -> String {
+        if let regex = try? NSRegularExpression(pattern: "([?&]cursor=)[^&]*"),
+           let m = regex.firstMatch(in: original,
+                                    range: NSRange(original.startIndex..., in: original)),
+           let range = Range(m.range, in: original) {
+            let prefix = original[range].hasPrefix("?") ? "?cursor=" : "&cursor="
+            return original.replacingCharacters(in: range, with: prefix + cursor)
+        }
+        return original + (original.contains("?") ? "&" : "?") + "cursor=" + cursor
+    }
+
+    // 真实报错：errcode/ret/code + msg/errmsg/message，码和话一起显示；
+    // msg 截断并抹掉长数字串，不露 uin/key
+    static func serverError(_ dict: [String: Any]) -> (code: Int, msg: String)? {
+        var code: Int?
+        for key in ["errcode", "ret", "code", "errCode"] {
+            if let n = dict[key] as? NSNumber { code = n.intValue; break }
+            if let str = dict[key] as? String, let v = Int(str) { code = v; break }
+        }
+        guard let code, code != 0 else { return nil }
+        var msg = ""
+        for key in ["errmsg", "msg", "message", "errMsg"] {
+            if let str = dict[key] as? String, !str.isEmpty { msg = str; break }
+        }
+        if let regex = try? NSRegularExpression(pattern: "[0-9]{6,}") {
+            msg = regex.stringByReplacingMatches(
+                in: msg, range: NSRange(msg.startIndex..., in: msg), withTemplate: "***")
+        }
+        return (code, String(msg.prefix(60)))
+    }
+
     private static func fetchPage(credential: GameBillCredential, cursor: String,
                                   accountName: String)
-        async throws -> (records: [GameBillRecord], nextCursor: String?, total: Int?) {
-        guard var comps = URLComponents(string: credential.url) else {
-            throw GameBillError.human("接口地址不对，重新抓一条粘贴")
-        }
-        var items = comps.queryItems ?? []
-        func setItem(_ name: String, _ value: String) {
-            if let i = items.firstIndex(where: { $0.name == name }) {
-                items[i].value = value
-            } else {
-                items.append(URLQueryItem(name: name, value: value))
-            }
-        }
-        setItem("cmd", "get")
-        setItem("cursor", cursor)
-        setItem("length", "20")
-        comps.queryItems = items
-        guard let url = comps.url else {
+        async throws -> (records: [GameBillRecord], nextCursor: String?, total: Int?, rawCount: Int) {
+        guard let url = URL(string: urlString(credential.url, cursor: cursor)) else {
             throw GameBillError.human("接口地址不对，重新抓一条粘贴")
         }
         var req = URLRequest(url: url)
         req.httpMethod = credential.method
         req.timeoutInterval = 15
         for (key, value) in credential.headers {
+            // 旧存的钥匙也带 Accept-Encoding/Host，发送时再滤一次防 gzip 解不开
+            if ["host", "content-length", "accept-encoding"]
+                .contains(key.lowercased()) { continue }
             req.setValue(value, forHTTPHeaderField: key)
         }
         if let body = credential.body, !body.isEmpty {
@@ -12397,24 +12456,34 @@ enum GameBillFetcher {
         let data: Data
         let resp: URLResponse
         do {
-            (data, resp) = try await URLSession.shared.data(for: req)
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 15
+            (data, resp) = try await URLSession(configuration: config).data(for: req)
         } catch {
             throw GameBillError.human("网络没通，检查网络再同步")
         }
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
-            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        let httpCode = (resp as? HTTPURLResponse)?.statusCode ?? -1
+        guard httpCode == 200 else {
+            throw GameBillError.human("接口返回 HTTP \(httpCode)，重新抓一条粘贴换上")
         }
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let payload = root["data"] as? [String: Any] else {
-            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw GameBillError.human("接口返回的不是账单数据（HTTP 200，\(data.count)字节），重新抓一条粘贴换上")
         }
-        if let errcode = (root["errcode"] as? NSNumber)?.intValue, errcode != 0 {
-            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        if let err = serverError(root) {
+            throw GameBillError.human("接口报错 errcode=\(err.code)\(err.msg.isEmpty ? "" : "：\(err.msg)")，重新抓一条粘贴换上")
+        }
+        guard let payload = root["data"] as? [String: Any] else {
+            throw GameBillError.human("接口没返回账单数据，重新抓一条粘贴换上")
+        }
+        if let err = serverError(payload) {
+            throw GameBillError.human("接口报错 errcode=\(err.code)\(err.msg.isEmpty ? "" : "：\(err.msg)")，重新抓一条粘贴换上")
         }
         let list = payload["list"] as? [[String: Any]] ?? []
-        let records: [GameBillRecord] = list.map { item in
-            let appName = (item["appname"] as? String) ?? "游戏"
+        // 只留现金记录，zeny币/道具/装备不进账单；待到账现金照常保留
+        let records: [GameBillRecord] = list.compactMap { item in
             let prizeName = (item["name"] as? String) ?? ""
+            guard GameBillParser.isCashPrize(prizeName) else { return nil }
+            let appName = (item["appname"] as? String) ?? "游戏"
             let ctime = (item["ctime"] as? NSNumber)?.int64Value
                 ?? Int64(item["ctime"] as? String ?? "") ?? 0
             return GameBillRecord(
@@ -12426,14 +12495,16 @@ enum GameBillFetcher {
                 ctime: ctime,
                 state: (item["state"] as? NSNumber)?.intValue,
                 type: (item["type"] as? NSNumber)?.intValue,
-                actid: (item["actid"] as? NSNumber).map { String($0.int64Value) }
+                actid: (item["actid"] as? NSNumber)?.stringValue
                     ?? (item["actid"] as? String))
         }
-        let nextCursor = (payload["next_cursor"] as? NSNumber).map { String($0.int64Value) }
+        let nextCursor = (payload["next_cursor"] as? NSNumber)?.stringValue
             ?? (payload["next_cursor"] as? String)
         let total = (payload["total"] as? NSNumber)?.intValue
             ?? Int(payload["total"] as? String ?? "")
-        return (records, nextCursor, total)
+        // total 是全部领取条数（含非现金），翻页按原始 list 条数判断，
+        // 不能用过滤后现金条数比 total，否则提前停或多翻
+        return (records, nextCursor, total, list.count)
     }
 }
 
@@ -12446,7 +12517,10 @@ extension AppStore {
         }
         if let data = UserDefaults.standard.data(forKey: "wechatGame.gameBillRecords.v1"),
            let decoded = try? JSONDecoder().decode([GameBillRecord].self, from: data) {
-            gameBillRecords = decoded.sorted { $0.ctime > $1.ctime }
+            // 只留现金记录，旧的非现金（zeny币/道具等）清掉
+            gameBillRecords = decoded
+                .filter { GameBillParser.isCashPrize($0.prizeName) }
+                .sorted { $0.ctime > $1.ctime }
         }
     }
     func saveGameBill() {
