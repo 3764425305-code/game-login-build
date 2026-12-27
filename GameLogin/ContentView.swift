@@ -4498,7 +4498,7 @@ struct ContentView: View {
                   HStack(spacing: 4) {
                       Image(systemName: "yensign.circle.fill")
                           .font(.footnote.weight(.semibold))
-                          .foregroundColor(Color(red: 1, green: 0.36, blue: 0.62))
+                          .foregroundColor(.primary)
                       Text("游戏账单")
                           .font(.footnote.weight(.semibold))
                           .foregroundColor(.primary)
