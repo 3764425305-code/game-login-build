@@ -375,6 +375,13 @@ struct WalletBillIcon: View {
         }
         .frame(width: 22, height: 20)
     }
+
+    // 渲染成图片给系统 TabBar 用（自绘视图它不显示）
+    @MainActor static let uiImage: UIImage = {
+        let renderer = ImageRenderer(content: WalletBillIcon())
+        renderer.scale = 3
+        return renderer.uiImage ?? UIImage()
+    }()
 }
 
 // 列表行滑入：行第一次出现时从下方 20pt 滑上来 + 96% 放大 + 淡入
@@ -4225,7 +4232,10 @@ struct ContentView: View {
                     Label {
                         Text("账单")
                     } icon: {
-                        WalletBillIcon()
+                        // 系统 TabBar 不认自绘视图（217真机只剩文字），
+                        // 先把黑灰钱包渲染成图片再给系统显示
+                        Image(uiImage: WalletBillIcon.uiImage)
+                            .renderingMode(.original)
                     }
                 }
 
@@ -4481,28 +4491,55 @@ struct ContentView: View {
                             : "通知")
     }
 
+    private func addMenuButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            showAddMenu = false
+            action()
+        } label: {
+            Text(title)
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func withCommonSheets<V: View>(_ view: V) -> some View {
         view
-.confirmationDialog("添加菜单", isPresented: $showAddMenu, titleVisibility: .hidden) {
-    Button("添加账号") {
-        Haptics.tap()
-        showAdd = true
+.overlay(alignment: .bottom) {
+    if showAddMenu {
+        ZStack {
+            Color.black.opacity(0.08)
+                .ignoresSafeArea()
+                .onTapGesture { showAddMenu = false }
+            VStack(spacing: 0) {
+                addMenuButton("添加账号") { showAdd = true }
+                Divider()
+                addMenuButton("记录") {
+                    if store.accounts.isEmpty { showNoAccountAlert = true }
+                    else { showOneTapRecord = true }
+                }
+                Divider()
+                addMenuButton("添加游戏") {
+                    if store.accounts.isEmpty { showNoAccountAlert = true }
+                    else { showOneTapAdd = true }
+                }
+                Divider()
+                addMenuButton(syncingAll ? "同步中…" : "同步") {
+                    requestSyncAll()
+                }
+                .disabled(syncingAll)
+            }
+            .frame(width: 176)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+            .padding(.bottom, 96)
+            .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: showAddMenu)
     }
-    Button("记录") {
-        Haptics.tap()
-        if store.accounts.isEmpty { showNoAccountAlert = true }
-        else { showOneTapRecord = true }
-    }
-    Button("添加游戏") {
-        Haptics.tap()
-        if store.accounts.isEmpty { showNoAccountAlert = true }
-        else { showOneTapAdd = true }
-    }
-    Button(syncingAll ? "同步中…" : "同步") {
-        requestSyncAll()
-    }
-    .disabled(syncingAll)
-    Button("取消", role: .cancel) {}
 }
 .sheet(isPresented: $showAdd) { AddAccountView() }
 .sheet(isPresented: $showCreditNotices) { CreditNoticeListView() }
