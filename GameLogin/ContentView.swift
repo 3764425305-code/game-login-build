@@ -1487,8 +1487,15 @@ final class AppStore: ObservableObject {
 
     func avatarImageAsync(for account: WeChatAccount) async -> UIImage? {
         guard let f = account.avatarFileName else { return nil }
-        return await ImageCache.localImageAsync(
-            fileURL: avatarDir.appendingPathComponent(f), key: "avatar-" + f)
+        return await Self.avatarImageAsync(fileName: f)
+    }
+
+    // 静态版：AvatarView 不再订阅整个 store，只传文件名加载，
+    // 任何账号变化不再连带重绘每个头像
+    static func avatarImageAsync(fileName: String) async -> UIImage? {
+        await ImageCache.localImageAsync(
+            fileURL: cachedAvatarDir.appendingPathComponent(fileName),
+            key: "avatar-" + fileName)
     }
 
     func addAccount(name: String, image: UIImage?, platform: String? = nil) {
@@ -2876,16 +2883,25 @@ struct GameIconView: View {
     }
 }
 
-struct AvatarView: View {
-    @EnvironmentObject var store: AppStore
-    var account: WeChatAccount
+// 头像只拿文件名+平台，不订阅 store：Equatable 让父视图重绘时
+// 头像参数没变就整块跳过，不连带重绘每个头像；外观不变
+struct AvatarView: View, Equatable {
+    var avatarFileName: String?
+    var platform: String?
     var size: CGFloat = Tokens.avatarSize
     var round: Bool = false
     @State private var image: UIImage?
     @State private var loadedKey: String?
 
+    static func == (lhs: AvatarView, rhs: AvatarView) -> Bool {
+        lhs.avatarFileName == rhs.avatarFileName
+            && lhs.platform == rhs.platform
+            && lhs.size == rhs.size && lhs.round == rhs.round
+    }
+
     init(account: WeChatAccount, size: CGFloat = Tokens.avatarSize, round: Bool = false) {
-        self.account = account
+        self.avatarFileName = account.avatarFileName
+        self.platform = account.creditPlatform
         self.size = size
         self.round = round
         let hit = account.avatarFileName.flatMap {
@@ -2904,22 +2920,22 @@ struct AvatarView: View {
                     Image(uiImage: image).resizable().scaledToFill()
                         .scaleEffect(round ? 1.12 : 1)
                 } else {
-                    DefaultAvatarView(size: size, platform: account.creditPlatform)
+                    DefaultAvatarView(size: size, platform: platform)
                 }
             }
             .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: (round || account.creditPlatform == "QQ") ? size / 2 : min(Tokens.radius, size * 0.28)))
+            .clipShape(RoundedRectangle(cornerRadius: (round || platform == "QQ") ? size / 2 : min(Tokens.radius, size * 0.28)))
         // 没命中缓存时后台读盘解码，不在行渲染时同步读
-        .task(id: account.avatarFileName) {
-            guard loadedKey != account.avatarFileName else { return }
-            guard let fileName = account.avatarFileName else {
+        .task(id: avatarFileName) {
+            guard loadedKey != avatarFileName else { return }
+            guard let fileName = avatarFileName else {
                 image = nil; loadedKey = nil; return
             }
             if let hit = ImageCache.memory.object(forKey: ("avatar-" + fileName) as NSString) {
                 image = hit; loadedKey = fileName
                 return
             }
-            let loaded = await store.avatarImageAsync(for: account)
+            let loaded = await AppStore.avatarImageAsync(fileName: fileName)
             guard !Task.isCancelled else { return }
             image = loaded; loadedKey = loaded == nil ? nil : fileName
         }
@@ -3601,8 +3617,7 @@ struct HomeHeaderView: View {
                 }
                 .padding(.horizontal, Tokens.spaceM)
                 .frame(height: 44)
-                .background(Tokens.searchBackground(dark: colorScheme == .dark))
-                .clipShape(Capsule())
+                .background(Tokens.searchBackground(dark: colorScheme == .dark), in: Capsule())
                 .animation(.spring(response: 0.32, dampingFraction: 0.55),
                            value: search.isEmpty)
                 .padding(.horizontal, Tokens.pageMargin)
@@ -3890,6 +3905,9 @@ struct ContentView: View {
     @State private var themeExpanded = false
     @State private var toDelete: WeChatAccount?
     @State private var cachedGroups: [GameSearchGroup] = []
+    // 首页排序结果缓存：账号变化时才重排，键盘/铃铛/选中等状态
+    // 变化触发重绘时不现算排序+分配数组，行顺序不变
+    @State private var cachedSortedAccounts: [WeChatAccount] = []
     @State private var syncingAll = false
     @State private var syncMessage: String?
     @State private var showSyncConfirm = false
@@ -3961,9 +3979,11 @@ struct ContentView: View {
         }
     }
 
-    // 首页按信用分高到低排，没查过分的放最后，同分保持添加顺序
-    var sortedAccounts: [WeChatAccount] {
-        store.accounts.enumerated().sorted {
+    // 首页按信用分高到低排，没查过分的放最后，同分保持添加顺序。
+    // 结果存 cachedSortedAccounts，账号变化/首次出现时才重算，
+    // body 重绘直接用缓存，不每帧现排
+    private func refreshSortedAccounts() {
+        cachedSortedAccounts = store.accounts.enumerated().sorted {
             let a = $0.element.creditScore ?? -1
             let b = $1.element.creditScore ?? -1
             if a != b { return a > b }
@@ -3990,9 +4010,11 @@ struct ContentView: View {
             if !query.isEmpty { headerCollapse.reset() }
         }
         .onChange(of: store.accounts) { _ in
+            refreshSortedAccounts()
             if !query.isEmpty { cachedGroups = computeGameGroups() }
             if store.accounts.isEmpty { headerCollapse.reset() }
         }
+        .onAppear { refreshSortedAccounts() }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
@@ -4177,7 +4199,7 @@ struct ContentView: View {
             List {
                 // 全部账号行共用同一个 now 算统计，不每行新建 Date
                 let now = Date()
-                ForEach(Array(sortedAccounts.enumerated()),
+                ForEach(Array(cachedSortedAccounts.enumerated()),
                         id: \.element.id) { index, account in
                     // 整行 Button 进详情，缩放只套内容（见 TapNavigationRow）
                     TapNavigationRow(scrollIndex: index) {
@@ -4631,8 +4653,7 @@ struct ContentView: View {
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(platform == "QQ"
                             ? Color(red: 0.11, green: 0.11, blue: 0.12)
-                            : Color(red: 0.03, green: 0.76, blue: 0.38))
-                        .clipShape(Capsule())
+                            : Color(red: 0.03, green: 0.76, blue: 0.38), in: Capsule())
                         .fixedSize()
                 }
                 HStack(spacing: Tokens.spaceS) {
@@ -5034,8 +5055,7 @@ struct BackupView: View {
                         .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
                         .frame(maxWidth: .infinity)
                         .frame(height: 44)
-                        .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
+                        .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle())
@@ -5340,36 +5360,31 @@ struct GameSearchDetailView: View {
                 .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(.secondary)
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.12))
-                .clipShape(Capsule())
+                .background(Color.secondary.opacity(0.12), in: Capsule())
         } else if game.isNotRegistered {
             Text("没注册")
                 .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(.secondary)
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.12))
-                .clipShape(Capsule())
+                .background(Color.secondary.opacity(0.12), in: Capsule())
         } else if game.daysAgo >= game.returnThreshold {
             Text("已满足回归")
                 .font(.caption.bold()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(.white)
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                .background(Tokens.satisfiedGreen)
-                .clipShape(Capsule())
+                .background(Tokens.satisfiedGreen, in: Capsule())
         } else if game.returnThreshold > 15 && game.daysAgo >= 15 {
             Text("快满足了，还差 \(game.returnThreshold - game.daysAgo) 天到\(game.returnThreshold)天")
                 .font(.caption.bold())
                 .foregroundColor(Tokens.warnColor(level: 1, dark: colorScheme == .dark))
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                .background(Tokens.warnBackground(level: 1, dark: colorScheme == .dark))
-                .clipShape(Capsule())
+                .background(Tokens.warnBackground(level: 1, dark: colorScheme == .dark), in: Capsule())
         } else {
             Text("还差 \(game.returnThreshold - game.daysAgo) 天")
                 .font(.caption.bold())
                 .foregroundColor(.secondary)
                 .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.12))
-                .clipShape(Capsule())
+                .background(Color.secondary.opacity(0.12), in: Capsule())
         }
     }
 }
@@ -5384,8 +5399,7 @@ struct WarnChip: View {
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .foregroundColor(Tokens.warnColor(level: level, dark: colorScheme == .dark))
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(Tokens.warnBackground(level: level, dark: colorScheme == .dark))
-            .clipShape(Capsule())
+            .background(Tokens.warnBackground(level: level, dark: colorScheme == .dark), in: Capsule())
     }
 }
 
@@ -5398,8 +5412,7 @@ struct LowCreditChip: View {
         }
         .foregroundColor(.white)
         .padding(.horizontal, 5).padding(.vertical, 1.5)
-        .background(Color(red: 0.72, green: 0.08, blue: 0.10))
-        .clipShape(Capsule())
+        .background(Color(red: 0.72, green: 0.08, blue: 0.10), in: Capsule())
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("信用分不足")
     }
@@ -5450,8 +5463,7 @@ struct CreditScoreChip: View {
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .foregroundColor(creditScoreTextColor(score))
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(creditScoreStyle(score))
-            .clipShape(Capsule())
+            .background(creditScoreStyle(score), in: Capsule())
             .accessibilityLabel("信用分 \(score)")
     }
 }
@@ -5465,8 +5477,7 @@ struct SocialRestrictedChip: View {
         }
         .foregroundColor(.white)
         .padding(.horizontal, 5).padding(.vertical, 1.5)
-        .background(Color(red: 0.72, green: 0.08, blue: 0.10))
-        .clipShape(Capsule())
+        .background(Color(red: 0.72, green: 0.08, blue: 0.10), in: Capsule())
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("限制所有社交")
     }
@@ -5479,8 +5490,7 @@ struct AccountBlockedChip: View {
             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
             .foregroundColor(.white)
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(Color.black)
-            .clipShape(Capsule())
+            .background(Color.black, in: Capsule())
             .accessibilityLabel("黑号")
     }
 }
@@ -5494,8 +5504,7 @@ struct BlockedChip: View {
         }
         .foregroundColor(.white)
         .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-        .background(Color(red: 0.15, green: 0.15, blue: 0.17))
-        .clipShape(Capsule())
+        .background(Color(red: 0.15, green: 0.15, blue: 0.17), in: Capsule())
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("已拉黑")
     }
@@ -5510,8 +5519,7 @@ struct BannedChip: View {
         }
         .foregroundColor(.white)
         .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-        .background(Color(red: 0.72, green: 0.08, blue: 0.10))
-        .clipShape(Capsule())
+        .background(Color(red: 0.72, green: 0.08, blue: 0.10), in: Capsule())
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("已封禁")
     }
@@ -5523,8 +5531,7 @@ struct NotRegisteredChip: View {
         Text("未注册").font(.caption.bold())
             .foregroundColor(Color(red: 0.77, green: 0.42, blue: 0))
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(Color(red: 1, green: 0.945, blue: 0.87))
-            .clipShape(Capsule())
+            .background(Color(red: 1, green: 0.945, blue: 0.87), in: Capsule())
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("未注册")
     }
@@ -5550,8 +5557,7 @@ struct CustomTagChip: View {
             .truncationMode(.tail)
             .foregroundColor(.white)
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(Self.color(colorName))
-            .clipShape(Capsule())
+            .background(Self.color(colorName), in: Capsule())
             .accessibilityLabel("标签：\(text)")
     }
 }
@@ -5570,8 +5576,7 @@ struct ZoneChip: View {
             .truncationMode(.tail)
             .foregroundColor(.white)
             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-            .background(Self.color(text))
-            .clipShape(Capsule())
+            .background(Self.color(text), in: Capsule())
             .accessibilityLabel("区服：\(text)")
     }
 }
@@ -5823,6 +5828,9 @@ struct RecentGamesView: View {
 
     @State private var entries: [Entry] = []
     @State private var selectedAccountID: UUID?
+    // 上次 rebuild 的输入签名：相关数据/当天没变就跳过，
+    // 隐藏页签也挂着 onChange，别处变化不全量重建
+    @State private var lastRebuildSignature: Int?
 
     var body: some View {
         Group {
@@ -5907,11 +5915,36 @@ struct RecentGamesView: View {
 
     private func rebuild() {
         let now = Date()
+        // 签名只覆盖本页用到的字段（账号名/头像/平台 + 游戏名/
+        // 图标/时间/标记/区服/昵称）+ 当天；没变直接跳过，
+        // 不读不写 UserDefaults、不拼键、不重排
+        var hasher = Hasher()
+        hasher.combine(Calendar.current.startOfDay(for: now))
+        for account in store.accounts {
+            hasher.combine(account.id)
+            hasher.combine(account.name)
+            hasher.combine(account.avatarFileName)
+            hasher.combine(account.creditPlatform)
+            for game in account.games {
+                hasher.combine(game.id)
+                hasher.combine(game.name)
+                hasher.combine(game.iconURL)
+                hasher.combine(game.lastLogin)
+                hasher.combine(game.isNoRecord)
+                hasher.combine(game.isNotRegistered)
+                hasher.combine(game.serverZone)
+                hasher.combine(game.gameNickname)
+            }
+        }
+        let signature = hasher.finalize()
+        if signature == lastRebuildSignature { return }
+        lastRebuildSignature = signature
         // 最近在玩（用户定）：最近7天进来的保留，到30天自动清理；超7天没进过的不进来
         let start = Calendar.current.startOfDay(for: now)
         let enterCutoff = Calendar.current.date(byAdding: .day, value: -7, to: start) ?? now
         let cleanCutoff = Calendar.current.date(byAdding: .day, value: -30, to: start) ?? now
-        var kept = Set(UserDefaults.standard.stringArray(forKey: "recentKeptIDs") ?? [])
+        let storedKept = Set(UserDefaults.standard.stringArray(forKey: "recentKeptIDs") ?? [])
+        var kept = storedKept
         for account in store.accounts {
             for game in account.games {
                 let key = "\(account.id.uuidString)-\(game.id.uuidString)"
@@ -5922,7 +5955,10 @@ struct RecentGamesView: View {
                 }
             }
         }
-        UserDefaults.standard.set(Array(kept), forKey: "recentKeptIDs")
+        // kept 没变不写盘
+        if kept != storedKept {
+            UserDefaults.standard.set(Array(kept), forKey: "recentKeptIDs")
+        }
         var rows: [(lastLogin: Date, entry: Entry)] = []
         for account in store.accounts {
             for game in account.games
@@ -5996,7 +6032,23 @@ struct AccountDetailView: View {
     @State private var successIDs: Set<UUID> = []
     @State private var editingGame: GameItem?
     @State private var speedProfileGame: GameItem?
-    @State private var sorted: [GameItem] = []
+    // 详情行预计算：天数文字/日期文字/等级/今天手动记录过没有，
+    // refreshSorted 时一次算好存行模型，滑动重绘不每行新建
+    // Date、跑 Calendar 和 DateFormatter，显示文字不变
+    struct DetailRow: Identifiable {
+        let item: GameItem
+        let dayText: String
+        let dateText: String
+        let level: Int
+        let manualRecordedToday: Bool
+        var id: UUID { item.id }
+    }
+    @State private var sorted: [DetailRow] = []
+    // 上次 refreshSorted 的输入签名：本账号游戏/搜索词/当天没变
+    // 就跳过，别账号变化不连带重排本页
+    @State private var lastRefreshGames: [GameItem]?
+    @State private var lastRefreshSearch: String?
+    @State private var lastRefreshDay: Date?
     @State private var showCKPaste = false
     @State private var showQQCredit = false
     @State private var creditSyncing = false
@@ -6010,14 +6062,39 @@ struct AccountDetailView: View {
 
     var account: WeChatAccount? { store.account(accountID) }
     private func refreshSorted() {
+        // 本账号游戏、搜索词、当天都没变就跳过：store.accounts
+        // 任何账号变化都会触发这里，别账号同步不重排本页
+        let games = account?.games ?? []
+        let today = Calendar.current.startOfDay(for: Date())
+        if lastRefreshGames == games, lastRefreshSearch == search,
+           lastRefreshDay == today {
+            return
+        }
+        lastRefreshGames = games
+        lastRefreshSearch = search
+        lastRefreshDay = today
         // 最近玩的排前面：lastLogin 从新到旧，不分组
-        sorted = (account?.games ?? [])
+        let now = Date()
+        sorted = games
             .filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
             .sorted {
                 let aBottom = $0.isNotRegistered || $0.isNoRecord
                 let bBottom = $1.isNotRegistered || $1.isNoRecord
                 if aBottom != bBottom { return !aBottom }
                 return $0.lastLogin > $1.lastLogin
+            }
+            .map { item in
+                DetailRow(
+                    item: item,
+                    dayText: item.isNotRegistered ? "没注册"
+                        : item.dayText(now: now),
+                    dateText: dateText(item.lastLogin),
+                    level: item.level(now: now),
+                    manualRecordedToday: !item.isNoRecord
+                        && !item.isNotRegistered
+                        && item.manualRecordedAt.map {
+                            Calendar.current.isDateInToday($0)
+                        } == true)
             }
     }
 
@@ -6046,8 +6123,8 @@ struct AccountDetailView: View {
                                                       bottom: 0, trailing: 0))
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
-                            ForEach(Array(sorted.enumerated()), id: \.element.id) { index, item in
-                                detailGameRow(index: index, item: item, total: sorted.count)
+                            ForEach(Array(sorted.enumerated()), id: \.element.id) { index, row in
+                                detailGameRow(index: index, row: row, total: sorted.count)
                                     .listRowScrollIn(index: index)
                                     .modifier(HomeRowScrollEffect(index: index))
                             }
@@ -6197,8 +6274,7 @@ struct AccountDetailView: View {
                 .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
                 .frame(maxWidth: .infinity)
                 .frame(height: 40)
-                .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark))
-                .clipShape(Capsule())
+                .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark), in: Capsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(PressSpringButtonStyle())
@@ -6210,8 +6286,7 @@ struct AccountDetailView: View {
                         .foregroundColor(Tokens.onSecondaryButton(dark: colorScheme == .dark))
                         .padding(.horizontal, 16)
                         .frame(height: 40)
-                        .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
+                        .background(Tokens.secondaryButtonBackground(dark: colorScheme == .dark), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle())
@@ -6268,15 +6343,14 @@ struct AccountDetailView: View {
                         .font(.caption.bold())
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Tokens.cardBackground(dark: colorScheme == .dark)).clipShape(Capsule())
+                        .background(Tokens.cardBackground(dark: colorScheme == .dark), in: Capsule())
                     if notRegisteredCount > 0 {
                         Text("没注册 \(notRegisteredCount) 个")
                             .font(.caption.bold())
                             .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                             .foregroundColor(.secondary)
                             .padding(.horizontal, Tokens.spaceS).padding(.vertical, 3)
-                            .background(Color.secondary.opacity(0.14))
-                            .clipShape(Capsule())
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
                     }
                 }
                 .frame(width: 104, alignment: .leading)
@@ -6334,8 +6408,7 @@ struct AccountDetailView: View {
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(account.creditScore == nil
                                 ? AnyShapeStyle(Tokens.cardBackground(dark: colorScheme == .dark))
-                                : creditScoreStyle(account.creditScore!))
-                    .clipShape(Capsule())
+                                : creditScoreStyle(account.creditScore!), in: Capsule())
                     .contentShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle(scale: 0.94))
@@ -6348,8 +6421,7 @@ struct AccountDetailView: View {
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
+                        .background(Tokens.cardBackground(dark: colorScheme == .dark), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle(scale: 0.94))
@@ -6362,8 +6434,7 @@ struct AccountDetailView: View {
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 10).padding(.vertical, 5)
-                        .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                        .clipShape(Capsule())
+                        .background(Tokens.cardBackground(dark: colorScheme == .dark), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .buttonStyle(PressSpringButtonStyle(scale: 0.94))
@@ -6375,14 +6446,12 @@ struct AccountDetailView: View {
                     .contentTransition(.numericText())
                     .animation(.spring(response: 0.45, dampingFraction: 0.85), value: qb)
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                    .clipShape(Capsule())
+                    .background(Tokens.cardBackground(dark: colorScheme == .dark), in: Capsule())
             } else if account.creditPlatform == "QQ" {
                 Text("Q币 --")
                     .font(.caption.bold()).foregroundColor(.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Tokens.cardBackground(dark: colorScheme == .dark))
-                    .clipShape(Capsule())
+                    .background(Tokens.cardBackground(dark: colorScheme == .dark), in: Capsule())
             }
             }
             if let updated = account.creditUpdatedAt {
@@ -6396,9 +6465,10 @@ struct AccountDetailView: View {
     }
 
     @ViewBuilder
-    func detailGameRow(index: Int, item: GameItem, total: Int) -> some View {
+    func detailGameRow(index: Int, row: DetailRow, total: Int) -> some View {
+        let item = row.item
         VStack(spacing: 0) {
-            gameRow(item)
+            gameRow(row)
             // 只有打了回归标签的账号，QQ飞车 下面才显示活跃天数
             if item.isQQSpeed, let account, account.hasReturnTag {
                 ReturnActivityView(activeCount: account.returnActiveDayCount)
@@ -6463,14 +6533,12 @@ struct AccountDetailView: View {
             .listRowBackground(Color.clear)
     }
 
-    func gameRow(_ item: GameItem) -> AnyView { AnyView(gameRowBody(item)) }
-    @ViewBuilder func gameRowBody(_ item: GameItem) -> some View {
-        // 一行只算一次天数/等级/文字，不反复新建 Date 重算
-        let now = Date()
-        let days = item.daysAgo(now: now)
-        let level = (item.isNotRegistered || item.isNoRecord) ? 0
-            : (days >= 30 ? 2 : (days > 15 ? 1 : 0))
-        let dayText = item.isNotRegistered ? "没注册" : item.dayText(now: now)
+    func gameRow(_ row: DetailRow) -> AnyView { AnyView(gameRowBody(row)) }
+    @ViewBuilder func gameRowBody(_ row: DetailRow) -> some View {
+        // 天数/等级/文字 refreshSorted 时已预计算，行重绘直接用
+        let item = row.item
+        let level = row.level
+        let dayText = row.dayText
         return HStack(alignment: .center, spacing: Tokens.spaceM) {
             GameIconView(name: item.name, iconURL: item.iconURL, size: 56)
                 .frame(width: 56, height: 56)
@@ -6513,7 +6581,7 @@ struct AccountDetailView: View {
                                              : Tokens.warnColor(level: level, dark: colorScheme == .dark))
                             .lineLimit(1)
                         if !item.isNotRegistered && !item.isNoRecord {
-                            Text(dateText(item.lastLogin))
+                            Text(row.dateText)
                                 .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
@@ -6530,9 +6598,8 @@ struct AccountDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .clipped()
             // 今天已记录且不在撤销倒计时内：按钮显示已记录，明天自动恢复
-            let recordedToday = undoMap[item.id] == nil && !item.isNoRecord
-                && !item.isNotRegistered
-                && item.manualRecordedAt.map { Calendar.current.isDateInToday($0) } == true
+            let recordedToday = undoMap[item.id] == nil
+                && row.manualRecordedToday
             let showingSuccess = successIDs.contains(item.id)
             Button {
                 if recordedToday || showingSuccess { return }
@@ -6591,8 +6658,7 @@ struct AccountDetailView: View {
                 .frame(width: 96, height: 36)
                 .background(showingSuccess || recordedToday
                             ? Color.green.opacity(0.14)
-                            : Tokens.primary(dark: colorScheme == .dark))
-                .clipShape(Capsule())
+                            : Tokens.primary(dark: colorScheme == .dark), in: Capsule())
                 .lineLimit(1)
             }
             .buttonStyle(PressSpringButtonStyle(scale: 0.93))
@@ -7408,8 +7474,7 @@ struct AddAccountView: View {
                                             .foregroundColor(Tokens.warnColor(level: 1, dark: colorScheme == .dark))
                                             .padding(.horizontal, Tokens.spaceS)
                                             .padding(.vertical, 3)
-                                            .background(Tokens.warnBackground(level: 1, dark: colorScheme == .dark))
-                                            .clipShape(Capsule())
+                                            .background(Tokens.warnBackground(level: 1, dark: colorScheme == .dark), in: Capsule())
                                     }
                                 }
                                 .contentShape(Rectangle())
@@ -7932,8 +7997,7 @@ struct OneTapRecordView: View {
                         }
                         .padding(.horizontal, Tokens.spaceM)
                         .frame(height: 40)
-                        .background(Color.secondary.opacity(0.12))
-                        .clipShape(Capsule())
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
                         .animation(.spring(response: 0.32, dampingFraction: 0.55),
                                    value: gameFilter.isEmpty)
                         .listRowSeparator(.hidden)
