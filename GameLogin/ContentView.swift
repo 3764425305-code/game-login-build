@@ -4511,12 +4511,12 @@ struct ContentView: View {
     // Menu 必须有真实锚点才弹得出来，系统 TabBar 的加号格子挂不了 Menu，
     // 所以锚点盖在底部中间接住点按。加号只由锚点画一次（粗一点、
     // 跟其他图标一样大，用户定），导航格子只留透明占位——以前格子画
-    // 一个、锚点盖一层，两个叠着有影。锚点中心对齐其他图标中心
-    // （iOS 26 原生栏图标中心离屏底约 59pt，旧系统胶囊栏约 54pt）。
+    // 一个、锚点盖一层，两个叠着有影。224真机加号浮起来太高，
+    // 225压低对齐其他图标中心（原生栏中心离屏底约52pt，胶囊栏约48pt）。
     // 点开是系统小菜单，贴着加号上方弹；键盘弹起导航收起时一起藏
     private var addMenuBottomPadding: CGFloat {
-        if #available(iOS 26.0, *) { return 31 }
-        return 26
+        if #available(iOS 26.0, *) { return 24 }
+        return 20
     }
 
     @ViewBuilder
@@ -4542,25 +4542,22 @@ struct ContentView: View {
                 }
                 .disabled(syncingAll)
             } label: {
-                // 圆底加号（用户选深一点第 2 档）：浅灰圆底 + 黑加号，
-                // 深色反过来深灰圆底 + 白加号
+                // 黑色背景 + 白色加号（用户225定）
                 ZStack {
                     Circle()
-                        .fill(colorScheme == .dark
-                              ? Color(red: 0.23, green: 0.23, blue: 0.24)
-                              : Color(red: 0.80, green: 0.80, blue: 0.82))
+                        .fill(Color.black)
                         .frame(width: 38, height: 38)
                     Image(systemName: syncingAll
                           ? "arrow.triangle.2.circlepath" : "plus")
                         .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
+                        .foregroundColor(.white)
                 }
                 .frame(width: 72, height: 56)
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("添加菜单")
             // 锚点贴屏幕底算，不按安全区算；底距让加号中心跟其他
-            // 图标中心齐平（原生栏 31+28=59，胶囊栏 26+28=54）
+            // 图标中心齐平（原生栏 24+28=52，胶囊栏 20+28=48）
             .ignoresSafeArea(.container, edges: .bottom)
             .padding(.bottom, addMenuBottomPadding)
         }
