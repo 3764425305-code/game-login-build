@@ -8,7 +8,7 @@ workflows:
     triggering:
       events: [push]
       branch_patterns:
-        - pattern: game-login-build
+        - pattern: credit-api-test
           include: true
     scripts:
       - name: Build unsigned IPA
@@ -17,6 +17,6 @@ workflows:
           xcodebuild -project GameLogin.xcodeproj -scheme GameLogin -configuration Release -destination 'generic/platform=iOS' -archivePath $CM_BUILD_DIR/GameLogin.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
           mkdir -p $CM_BUILD_DIR/Payload
           cp -r "$CM_BUILD_DIR/GameLogin.xcarchive/Products/Applications/GameLogin.app" $CM_BUILD_DIR/Payload/
-          cd $CM_BUILD_DIR && zip -r GameLogin-unsigned.ipa Payload
+          cd $CM_BUILD_DIR && zip -r CreditApiTest-unsigned.ipa Payload
     artifacts:
-      - GameLogin-unsigned.ipa
+      - CreditApiTest-unsigned.ipa
