@@ -384,6 +384,18 @@ struct WalletBillIcon: View {
     }()
 }
 
+// 加号格子的透明占位图：加号只由底部系统 Menu 锚点画一次（粗一点、
+// 跟其他图标一样大），导航格子再画一个就会两个叠着有影（用户真机肉眼
+// 能看见）。占位图跟其他图标同尺寸，格子布局不变
+enum AddTabPlaceholderIcon {
+    @MainActor static let uiImage: UIImage = {
+        let renderer = ImageRenderer(
+            content: Color.clear.frame(width: 22, height: 20))
+        renderer.scale = 3
+        return renderer.uiImage ?? UIImage()
+    }()
+}
+
 // 列表行滑入：行第一次出现时从下方 20pt 滑上来 + 96% 放大 + 淡入
 // （112 的 10pt 真机感觉不到动画，用户定 20pt，靠提前缓冲治掉帧不减动画）。
 // 演过一次不再重演：滑出去不重置，返回上一页行直接在位，不重新淡入。
@@ -3153,7 +3165,6 @@ enum BottomTab { case home, recent, add, wallet, my }
 struct BottomCapsuleBarView: View {
     @Binding var selectedTab: BottomTab
     var onSelect: (BottomTab) -> Void
-    var syncingAll: Bool
     @Environment(\.colorScheme) private var colorScheme
     // 拖动中胶囊中心的位置（导航内坐标）；nil = 没在拖，胶囊停在选中格
     @State private var dragCenterX: CGFloat? = nil
@@ -3186,7 +3197,7 @@ struct BottomCapsuleBarView: View {
     private let tabs: [(BottomTab, String, String)] = [
         (.home, "首页", "house.fill"),
         (.recent, "最近", "clock.fill"),
-        (.add, "添加菜单", "plus"),
+        (.add, "添加菜单", ""), // 加号由系统 Menu 锚点画，这里不画，免得两个叠影
         (.wallet, "账单", "wallet.pass.fill"),
         (.my, "我的", "person.fill"),
     ]
@@ -3398,9 +3409,10 @@ struct BottomCapsuleBarView: View {
                           selected: Bool, pressed: Bool, lensScale: CGFloat,
                           width: CGFloat) -> some View {
         HStack(spacing: Tokens.spaceXS) {
-            if tab == .add && syncingAll {
-                ProgressView()
-                    .tint(Tokens.primary(dark: colorScheme == .dark))
+            if tab == .add {
+                // 加号只由底部系统 Menu 锚点画一次（同步中也由它换图标），
+                // 这里留同尺寸空位，两个叠着会有影
+                Color.clear.frame(width: 22, height: 20)
             } else if tab == .wallet {
                 WalletBillIcon()
                     .scaleEffect(pressed ? 1.38 : lensScale)
@@ -3410,7 +3422,7 @@ struct BottomCapsuleBarView: View {
             Image(systemName: icon)
                 // 只有图标动：点中放大弹一下，拖动时在透镜下放大；
                 // 字不动、不跟着缩放
-                .font(.body.weight(tab == .add ? .semibold : .regular))
+                .font(.body)
                 .scaleEffect(pressed ? 1.38 : lensScale)
                 .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
                 .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
@@ -4214,10 +4226,17 @@ struct ContentView: View {
                 // 中间加号是系统 Tab 格子（不自绘整条导航盖系统，
                 // 137 教训）：点它在 nativeTabSelection 里拦截，
                 // 不切页、只弹添加菜单，选中态留在原页签
-                Tab(syncingAll ? "同步中" : " ",
-                    systemImage: syncingAll ? "arrow.triangle.2.circlepath" : "plus",
-                    value: BottomTab.add) {
+                Tab(value: BottomTab.add) {
                     Color.clear
+                } label: {
+                    Label {
+                        Text(syncingAll ? "同步中" : " ")
+                    } icon: {
+                        // 格子里不画加号：加号只由底部系统 Menu 锚点画一次，
+                        // 两个叠着有影；占位图同尺寸保布局
+                        Image(uiImage: AddTabPlaceholderIcon.uiImage)
+                            .renderingMode(.original)
+                    }
                 }
 
                 // 账单页签用自绘黑灰钱包图标，图标下面显示「账单」（灰卡+黑身+白扣，用户定版），
@@ -4295,8 +4314,7 @@ struct ContentView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if !searchFocused && !keyboardVisible {
                         BottomCapsuleBarView(selectedTab: $selectedTab,
-                                             onSelect: { selectTab($0) },
-                                             syncingAll: syncingAll)
+                                             onSelect: { selectTab($0) })
                     }
                 }
             }
@@ -4491,9 +4509,16 @@ struct ContentView: View {
 
     // 底部中间加号的系统菜单：用系统 Menu，不自绘气泡（用户定）。
     // Menu 必须有真实锚点才弹得出来，系统 TabBar 的加号格子挂不了 Menu，
-    // 所以在底部中间盖一个透明的 Menu 锚点接住点按，样子还是下面
-    // 导航格子里的加号图标；点开是系统小菜单，贴着加号上方弹。
-    // 键盘弹起导航收起时锚点一起藏，不挡键盘
+    // 所以锚点盖在底部中间接住点按。加号只由锚点画一次（粗一点、
+    // 跟其他图标一样大，用户定），导航格子只留透明占位——以前格子画
+    // 一个、锚点盖一层，两个叠着有影。锚点中心对齐其他图标中心
+    // （iOS 26 原生栏图标中心离屏底约 59pt，旧系统胶囊栏约 54pt）。
+    // 点开是系统小菜单，贴着加号上方弹；键盘弹起导航收起时一起藏
+    private var addMenuBottomPadding: CGFloat {
+        if #available(iOS 26.0, *) { return 31 }
+        return 26
+    }
+
     @ViewBuilder
     private var addSystemMenu: some View {
         if !keyboardVisible && !searchFocused {
@@ -4517,15 +4542,18 @@ struct ContentView: View {
                 }
                 .disabled(syncingAll)
             } label: {
-                Color.clear
-                    .frame(width: 72, height: 72)
+                Image(systemName: syncingAll
+                      ? "arrow.triangle.2.circlepath" : "plus")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
+                    .frame(width: 72, height: 56)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("添加菜单")
-            // 锚点贴屏幕底算，不按安全区算，不然旧系统胶囊栏的
-            // 加号中心落在锚点下面点不中
+            // 锚点贴屏幕底算，不按安全区算；底距让加号中心跟其他
+            // 图标中心齐平（原生栏 31+28=59，胶囊栏 26+28=54）
             .ignoresSafeArea(.container, edges: .bottom)
-            .padding(.bottom, 12)
+            .padding(.bottom, addMenuBottomPadding)
         }
     }
 
