@@ -4598,7 +4598,7 @@ struct ContentView: View {
     Text("先添加账号，再用一键记录、一键添加游戏和一键同步。")
 }
 .messageAlert("一键同步", message: $syncMessage)
-.alert(deleteAccountTitle, item: $toDelete) { account in
+.itemAlert(deleteAccountTitle, item: $toDelete) { account in
     Button("取消", role: .cancel) {}
     Button("确认删除", role: .destructive) {
         // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影。
@@ -5268,7 +5268,7 @@ struct BackupView: View {
                 }
                 .ignoresSafeArea()
             }
-            .alert("覆盖恢复？", item: $pending) { item in
+            .itemAlert("覆盖恢复？", item: $pending) { item in
                 Button("取消", role: .cancel) {}
                 Button("确认覆盖", role: .destructive) { restore(item.payload) }
             } message: { item in
@@ -6408,9 +6408,12 @@ struct AccountDetailView: View {
                     CKSyncPickerView(selection: selection) { updated, added, unregistered in
                         // 等勾选页关掉再弹结果，避免弹窗和 sheet 打架
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            syncMessage = "同步完成，更新了 \(updated) 个，添加了 \(added) 个游戏"
-                                + (unregistered > 0 ? "，\(unregistered) 个没注册" : "")
-                                + (selection.dnfExactError.map { "\n抗魔准确数没拿到：\($0)" } ?? "")
+                            var text = "同步完成，更新了 \(updated) 个，添加了 \(added) 个游戏"
+                            if unregistered > 0 { text += "，\(unregistered) 个没注册" }
+                            if let dnfError = selection.dnfExactError {
+                                text += "\n抗魔准确数没拿到：\(dnfError)"
+                            }
+                            syncMessage = text
                         }
                     }
                 }
@@ -6436,7 +6439,7 @@ struct AccountDetailView: View {
                 .sheet(item: $speedProfileGame) { item in
                     EditSpeedProfileView(accountID: accountID, game: item)
                 }
-                .alert("删除这个游戏？", item: $toDelete) { item in
+                .itemAlert("删除这个游戏？", item: $toDelete) { item in
                     Button("取消", role: .cancel) {}
                     Button("确认删除", role: .destructive) {
                         // 同首页删账号：等弹窗彻底淡出再删行，
@@ -12921,6 +12924,17 @@ extension View {
         } message: {
             Text(message.wrappedValue ?? "")
         }
+    }
+
+    // item 版 alert 单独走这里：巨型 body 里直接写 .alert(title, item:)
+    // 编译器重载解析会超时误报参数标签错（201 构建失败教训），
+    // 抽出来带明确泛型，调用处只传标题和绑定
+    func itemAlert<Item: Identifiable, Actions: View, Message: View>(
+        _ title: String, item: Binding<Item?>,
+        @ViewBuilder actions: @escaping (Item) -> Actions,
+        @ViewBuilder message: @escaping (Item) -> Message) -> some View {
+        alert(LocalizedStringKey(title), item: item,
+              actions: actions, message: message)
     }
 }
 
