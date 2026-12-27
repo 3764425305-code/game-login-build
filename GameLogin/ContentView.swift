@@ -351,6 +351,31 @@ struct PressSpringButtonStyle: ButtonStyle {
     }
 }
 
+// 游戏账单自绘钱包图标：上面灰色卡片露出，下面黑色钱包身带白扣。
+// 尺寸跟铃铛图标同级（约26x22），深色模式钱包身变白、扣变黑，不糊成一团。
+struct WalletBillIcon: View {
+    var body: some View {
+        ZStack {
+            // 露出的灰色卡片
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Color.secondary.opacity(0.55))
+                .frame(width: 20, height: 14)
+                .offset(y: -5)
+            // 黑色钱包身
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.primary)
+                .frame(width: 26, height: 17)
+                .offset(y: 3.5)
+            // 白扣
+            Circle()
+                .fill(Color(.systemBackground))
+                .frame(width: 5, height: 5)
+                .offset(x: 8, y: 3.5)
+        }
+        .frame(width: 26, height: 24)
+    }
+}
+
 // 列表行滑入：行第一次出现时从下方 20pt 滑上来 + 96% 放大 + 淡入
 // （112 的 10pt 真机感觉不到动画，用户定 20pt，靠提前缓冲治掉帧不减动画）。
 // 演过一次不再重演：滑出去不重置，返回上一页行直接在位，不重新淡入。
@@ -4498,16 +4523,15 @@ struct ContentView: View {
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
           ToolbarItem(placement: .navigationBarLeading) {
-              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放钱包图标，
+              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放自绘钱包图标
+              // （灰卡露出+黑钱包身+白扣，用户定版），
               // 大小样式和铃铛一致（36x36、body semibold、按压0.88），
               // 圆形玻璃底由系统工具栏给，不要文字不要自绘胶囊
               Button {
                   Haptics.tap()
                   showGameBill = true
               } label: {
-                  Image(systemName: "wallet.pass.fill")
-                      .font(.body.weight(.semibold))
-                      .foregroundColor(.primary)
+                  WalletBillIcon()
                       .frame(width: 36, height: 36)
                       .contentShape(Rectangle())
               }
