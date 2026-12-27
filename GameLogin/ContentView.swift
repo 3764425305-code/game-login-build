@@ -4542,12 +4542,21 @@ struct ContentView: View {
                 }
                 .disabled(syncingAll)
             } label: {
-                Image(systemName: syncingAll
-                      ? "arrow.triangle.2.circlepath" : "plus")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
-                    .frame(width: 72, height: 56)
-                    .contentShape(Rectangle())
+                // 圆底加号（用户选深一点第 2 档）：浅灰圆底 + 黑加号，
+                // 深色反过来深灰圆底 + 白加号
+                ZStack {
+                    Circle()
+                        .fill(colorScheme == .dark
+                              ? Color(red: 0.23, green: 0.23, blue: 0.24)
+                              : Color(red: 0.80, green: 0.80, blue: 0.82))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: syncingAll
+                          ? "arrow.triangle.2.circlepath" : "plus")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
+                }
+                .frame(width: 72, height: 56)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel("添加菜单")
             // 锚点贴屏幕底算，不按安全区算；底距让加号中心跟其他
