@@ -12751,7 +12751,7 @@ struct GameBillView: View {
                                                  ? .white : .primary)
                                 .background(expired ? Color.red
                                             : selected
-                                            ? Color(red: 1, green: 0.36, blue: 0.62)
+                                            ? Color.black
                                             : Tokens.cardBackground(dark: colorScheme == .dark),
                                             in: Capsule())
                             }
@@ -13040,14 +13040,14 @@ struct AddGameBillBindingView: View {
                                     .foregroundColor(selected ? .white
                                                      : bound ? .primary : .secondary)
                                     .background(selected
-                                                ? Color(red: 1, green: 0.36, blue: 0.62)
+                                                ? Color.black
                                                 : colorScheme == .dark
                                                 ? Tokens.secondaryButtonBackground(dark: true)
                                                 : Color.white,
                                                 in: Capsule())
                                     .overlay(
                                         Capsule().stroke(
-                                            selected ? Color(red: 1, green: 0.36, blue: 0.62)
+                                            selected ? Color.black
                                                 : bound ? Tokens.satisfiedGreen
                                                 : Color.secondary.opacity(0.35),
                                             lineWidth: bound && !selected ? 1.5 : 1)
