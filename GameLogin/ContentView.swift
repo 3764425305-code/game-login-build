@@ -3133,7 +3133,7 @@ struct AvatarView: View, Equatable {
 
 // MARK: - 第一层：微信号列表
 
-enum BottomTab { case home, recent, my, add }
+enum BottomTab { case home, recent, add, wallet, my }
 
 // 底部导航：照小火箭原生液态玻璃 TabBar 的拖法——
 // 手指按住拖，选中胶囊中心贴着手指走、高亮跟随，拖动中不切页
@@ -3145,10 +3145,6 @@ enum BottomTab { case home, recent, my, add }
 struct BottomCapsuleBarView: View {
     @Binding var selectedTab: BottomTab
     var onSelect: (BottomTab) -> Void
-    var onAdd: () -> Void
-    var onRecord: () -> Void
-    var onAddGame: () -> Void
-    var onSync: () -> Void
     var syncingAll: Bool
     @Environment(\.colorScheme) private var colorScheme
     // 拖动中胶囊中心的位置（导航内坐标）；nil = 没在拖，胶囊停在选中格
@@ -3156,7 +3152,7 @@ struct BottomCapsuleBarView: View {
     // 拖动中手指当前在哪一格（只有高亮跟它，页面松手才切）；nil = 没在拖
     @State private var dragIndex: Int? = nil
     // 手指移动超过一小段才算拖动；没超过就是轻点。
-    // 轻点不进拖动态，选中胶囊就不会放大回弹，整条导航和右边加号都不动
+    // 轻点不进拖动态，选中胶囊就不会放大回弹，整条导航都不动
     @State private var isDragging = false
     // 轻点未选中页签时被点那个图标的按压反馈；点已选中页签恒为 nil，什么都不动
     @State private var pressedIndex: Int? = nil
@@ -3177,9 +3173,13 @@ struct BottomCapsuleBarView: View {
         return (raw * 20).rounded() / 20
     }
 
+    // 首页/最近/加号/钱包/我的五格，加号在中间：点它弹菜单不切页，
+    // 选中胶囊落它上面松手会弹回原页签（selectedTab 不变）
     private let tabs: [(BottomTab, String, String)] = [
         (.home, "首页", "house.fill"),
         (.recent, "最近", "clock.fill"),
+        (.add, "添加菜单", "plus"),
+        (.wallet, "钱包", "wallet.pass.fill"),
         (.my, "我的", "person.fill"),
     ]
 
@@ -3188,7 +3188,7 @@ struct BottomCapsuleBarView: View {
             GeometryReader { geo in
                 // geo 宽含左右各 6 内边距，胶囊区宽要减掉
                 let width = geo.size.width - 12
-                let segment = width / 3
+                let segment = width / 5
                 let selectedIndex = index(of: selectedTab)
                 let highlight = dragIndex ?? selectedIndex
                 let pillCenter = dragCenterX ?? center(of: selectedIndex, segment: segment)
@@ -3303,7 +3303,7 @@ struct BottomCapsuleBarView: View {
                             velocityDecayWork = decay
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.09,
                                                           execute: decay)
-                            // 拖动中只动胶囊和高亮，不切页、不动整条导航和加号。
+                            // 拖动中只动胶囊和高亮，不切页、不动整条导航。
                             // 胶囊中心 = 进拖动时原位 + 手指之后的移动量，
                             // 不跳到手指位置；高亮按胶囊中心落哪格
                             // 胶囊中心直接贴手指，不按锚点偏移，免得落后一格不跟手
@@ -3363,59 +3363,11 @@ struct BottomCapsuleBarView: View {
             }
             .frame(height: 56)
 
-            // 右边单独圆形加号：点开菜单，不切页、选中态不变。
-            // 首页原来上面三个按钮（记录/添加游戏/同步）收进这里，
-            // 首页只留搜索，观感清爽；添加账号也留菜单里不丢入口
-            Menu {
-                Button {
-                    Haptics.tap()
-                    onAdd()
-                } label: {
-                    Label("添加账号", systemImage: "person.crop.circle.badge.plus")
-                }
-                Button {
-                    Haptics.tap()
-                    onRecord()
-                } label: {
-                    Label("记录", systemImage: "checkmark.circle")
-                }
-                Button {
-                    Haptics.tap()
-                    onAddGame()
-                } label: {
-                    Label("添加游戏", systemImage: "plus.circle")
-                }
-                Button {
-                    onSync()
-                } label: {
-                    Label(syncingAll ? "同步中…" : "同步",
-                          systemImage: "arrow.triangle.2.circlepath")
-                }
-                .disabled(syncingAll)
-            } label: {
-                Group {
-                    if syncingAll {
-                        ProgressView()
-                            .tint(Tokens.primary(dark: colorScheme == .dark))
-                    } else {
-                        Image(systemName: "plus")
-                            .font(.title3.weight(.semibold))
-                            .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
-                    }
-                }
-                .frame(width: 56, height: 56)
-                .contentShape(Circle())
-            }
-            .adaptiveGlass(tint: nil,
-                           fallback: Tokens.cardBackground(dark: colorScheme == .dark),
-                           kind: .circle,
-                           interactive: true)
-            .accessibilityLabel(syncingAll ? "同步中，添加菜单" : "添加菜单")
         }
         .padding(.horizontal, Tokens.pageMargin)
         // 顶部留白：列表最后一项和胶囊之间有呼吸感（safeAreaInset 已预留整块高度，不会挡）
         .padding(.top, Tokens.spaceM)
-        // 导航胶囊和右边加号一起往下贴底一点：底部留白已是 2，
+        // 导航胶囊往下贴底一点：底部留白已是 2，
         // 再整体下移 10pt 进一点安全区（离屏幕底仍有距离，不挡 Home 条），
         // 只动位置不动布局，列表让位高度不变、滑动不卡
         .padding(.bottom, 2)
@@ -3438,13 +3390,26 @@ struct BottomCapsuleBarView: View {
                           selected: Bool, pressed: Bool, lensScale: CGFloat,
                           width: CGFloat) -> some View {
         HStack(spacing: Tokens.spaceXS) {
+            if tab == .add && syncingAll {
+                ProgressView()
+                    .tint(Tokens.primary(dark: colorScheme == .dark))
+            } else if tab == .wallet {
+                WalletBillIcon()
+                    .scaleEffect(pressed ? 1.38 : lensScale)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
+                    .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
+            } else {
             Image(systemName: icon)
                 // 只有图标动：点中放大弹一下，拖动时在透镜下放大；
                 // 字不动、不跟着缩放
+                .font(tab == .add ? .title3.weight(.semibold) : .body)
                 .scaleEffect(pressed ? 1.38 : lensScale)
                 .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
                 .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
-            Text(title).font(.subheadline).fontWeight(.semibold)
+            }
+            if tab != .add && tab != .wallet {
+                Text(title).font(.subheadline).fontWeight(.semibold)
+            }
         }
         .foregroundColor(selected
                          ? Tokens.primary(dark: colorScheme == .dark)
@@ -3465,8 +3430,9 @@ struct BottomCapsuleBarView: View {
         switch tab {
         case .home: return 0
         case .recent: return 1
-        case .my: return 2
         case .add: return 2
+        case .wallet: return 3
+        case .my: return 4
         }
     }
 
@@ -3475,7 +3441,7 @@ struct BottomCapsuleBarView: View {
     }
 
     private func nearestIndex(x: CGFloat, segment: CGFloat) -> Int {
-        min(max(Int(x / segment), 0), 2)
+        min(max(Int(x / segment), 0), 4)
     }
 
     private func clamp(_ x: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
@@ -4122,8 +4088,8 @@ struct ContentView: View {
     @State private var avatarMessage: String?
     // 首页右上角小铃铛：点开看信用分变化通知列表
     @State private var showCreditNotices = false
-    // 游戏账单入口同详情页：点按钮置状态，列表层 navigationDestination 推
-    @State private var showGameBill = false
+    // 底部中间加号点开的菜单（添加账号/记录/添加游戏/同步），不切页
+    @State private var showAddMenu = false
     // 整行点击选中项：点行只置选中，列表层 navigationDestination 推详情
     @State private var selectedAccountID: UUID?
     @State private var selectedGameName: String?
@@ -4191,7 +4157,7 @@ struct ContentView: View {
 
     // 底部导航：iOS 26+ 用系统原生 TabBar（76 版的液态玻璃透镜拖动
     // 是系统给的，自定义栏仿不到一模一样，用户定用回原生）；
-    // 碎屏机 iOS 16 用自定义胶囊栏兜底（81 版样子 + 右边单独圆加号）。
+    // 碎屏机 iOS 16 用自定义胶囊栏兜底（81 版样子，加号在中间格）。
     @ViewBuilder
     var body: some View {
         Group {
@@ -4217,12 +4183,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
 
-    // 原生导航：首页/最近/我的三格，透镜拖动、点按回弹全是系统效果。
-    // 加号不做页签（prominent 单独圆挂不了小气泡菜单，用户定改回原样）：
-    // 自己画玻璃圆叠在原生栏右边，点它弹系统 Menu 小气泡，
-    // 四项和碎屏机自定义栏加号里的一样：添加账号/记录/添加游戏/同步。
-    // 键盘弹起时 pageModifiers 里 toolbar(.hidden, for: .tabBar) 收起整栏，
-    // 加号跟着一起隐藏（见 overlay 条件）。
+    // 原生导航：首页/最近/加号/钱包/我的五格，加号在中间（系统 Tab 格子，
+    // 不自绘整条导航），透镜拖动、点按回弹全是系统效果。
+    // 点加号拦截不切页，弹添加菜单四项：添加账号/记录/添加游戏/同步。
+    // 键盘弹起时 pageModifiers 里 toolbar(.hidden, for: .tabBar) 收起整栏。
     @available(iOS 26.0, *)
     private var nativeBody: some View {
         withAutoSync(withCommonSheets(
@@ -4241,6 +4205,29 @@ struct ContentView: View {
                     }
                 }
 
+                // 中间加号是系统 Tab 格子（不自绘整条导航盖系统，
+                // 137 教训）：点它在 nativeTabSelection 里拦截，
+                // 不切页、只弹添加菜单，选中态留在原页签
+                Tab(syncingAll ? "同步中" : " ",
+                    systemImage: syncingAll ? "arrow.triangle.2.circlepath" : "plus",
+                    value: BottomTab.add) {
+                    Color.clear
+                }
+
+                // 钱包页签用自绘黑灰钱包图标（灰卡+黑身+白扣，用户定版），
+                // 点进游戏账单页；左上角不再放钱包入口
+                Tab(value: BottomTab.wallet) {
+                    NavigationStack {
+                        GameBillView()
+                    }
+                } label: {
+                    Label {
+                        Text(" ")
+                    } icon: {
+                        WalletBillIcon()
+                    }
+                }
+
                 Tab("我的", systemImage: "person.fill", value: BottomTab.my) {
                     NavigationView {
                         pageModifiers(myContent, title: "我的", showBell: false)
@@ -4249,75 +4236,7 @@ struct ContentView: View {
                 }
             }
             .tint(Tokens.primary(dark: colorScheme == .dark))
-            // 加号圆叠在原生栏右边：只占右边一个圆的位置，
-            // 点按区域就是这个圆，不盖原生栏三格，透镜拖动不受影响。
-            // overlay 默认贴安全区底（原生栏上方），ignoresSafeArea 后
-            // 按离屏幕底 28pt 放，48 圆中心和原生栏对齐；
-            // 右边距 12pt 往右挪，和原生栏右边缘留出明显缝隙不贴一起
-            .overlay(alignment: .bottomTrailing) {
-                if !searchFocused && !keyboardVisible {
-                    nativeAddButton
-                        .padding(.trailing, 12)
-                        .padding(.bottom, 28)
-                        // 只让加号这一块忽略底部安全区贴到原生栏高度，
-                        // TabView 本身不动，页面布局和底部留白不变
-                        .ignoresSafeArea(.container, edges: .bottom)
-                }
-            }
         ))
-    }
-
-    // 原生栏右边加号：玻璃圆 + 系统 Menu 小气泡，和碎屏机自定义栏
-    // 那个加号同款（48 圆、adaptiveGlass circle、同步中转圈）。
-    // 菜单从加号旁边弹小气泡，不切页、选中态不变
-    private var nativeAddButton: some View {
-        Menu {
-            Button {
-                Haptics.tap()
-                showAdd = true
-            } label: {
-                Label("添加账号", systemImage: "person.crop.circle.badge.plus")
-            }
-            Button {
-                Haptics.tap()
-                if store.accounts.isEmpty { showNoAccountAlert = true }
-                else { showOneTapRecord = true }
-            } label: {
-                Label("记录", systemImage: "checkmark.circle")
-            }
-            Button {
-                Haptics.tap()
-                if store.accounts.isEmpty { showNoAccountAlert = true }
-                else { showOneTapAdd = true }
-            } label: {
-                Label("添加游戏", systemImage: "plus.circle")
-            }
-            Button {
-                requestSyncAll()
-            } label: {
-                Label(syncingAll ? "同步中…" : "同步",
-                      systemImage: "arrow.triangle.2.circlepath")
-            }
-            .disabled(syncingAll)
-        } label: {
-            Group {
-                if syncingAll {
-                    ProgressView()
-                        .tint(Tokens.primary(dark: colorScheme == .dark))
-                } else {
-                    Image(systemName: "plus")
-                        .font(.title3.weight(.semibold))
-                        .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
-                }
-            }
-            .frame(width: 48, height: 48)
-            .contentShape(Circle())
-        }
-        .adaptiveGlass(tint: nil,
-                       fallback: Tokens.cardBackground(dark: colorScheme == .dark),
-                       kind: .circle,
-                       interactive: true)
-        .accessibilityLabel(syncingAll ? "同步中，添加菜单" : "添加菜单")
     }
 
     // 原生 TabBar 选中：点已选中页签系统自己处理（不重载）；
@@ -4326,6 +4245,11 @@ struct ContentView: View {
         Binding(
             get: { selectedTab },
             set: { tab in
+                if tab == .add {
+                    Haptics.tap()
+                    showAddMenu = true
+                    return
+                }
                 if tab == .home { headerCollapse.reset() }
                 selectedTab = tab
             })
@@ -4341,6 +4265,8 @@ struct ContentView: View {
                             homeContent
                         } else if selectedTab == .recent {
                             recentContent
+                        } else if selectedTab == .wallet {
+                            GameBillView()
                         } else {
                             myContent
                         }
@@ -4354,22 +4280,13 @@ struct ContentView: View {
                             .combined(with: .opacity),
                         removal: .identity)),
                     title: selectedTab == .home ? "游戏记录"
-                        : (selectedTab == .recent ? "最近在玩" : "我的"),
+                        : (selectedTab == .recent ? "最近在玩"
+                           : (selectedTab == .wallet ? "游戏账单" : "我的")),
                     showBell: selectedTab == .home)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if !searchFocused && !keyboardVisible {
                         BottomCapsuleBarView(selectedTab: $selectedTab,
                                              onSelect: { selectTab($0) },
-                                             onAdd: { showAdd = true },
-                                             onRecord: {
-                                                 if store.accounts.isEmpty { showNoAccountAlert = true }
-                                                 else { showOneTapRecord = true }
-                                             },
-                                             onAddGame: {
-                                                 if store.accounts.isEmpty { showNoAccountAlert = true }
-                                                 else { showOneTapAdd = true }
-                                             },
-                                             onSync: { requestSyncAll() },
                                              syncingAll: syncingAll)
                     }
                 }
@@ -4478,9 +4395,6 @@ struct ContentView: View {
                                       avatarNamespace: avatarNamespace)
                 }
             }
-            .navigationDestination(isPresented: $showGameBill) {
-                GameBillView()
-            }
             // 顶部让出搜索区的 68，列表本身满高；
             // 上滑时内容从搜索区底下穿过去，收缩不改变滚动位置
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -4522,22 +4436,6 @@ struct ContentView: View {
       // 原生导航三页各一份 pageModifiers，靠 showBell 分，不看 selectedTab
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
-          ToolbarItem(placement: .navigationBarLeading) {
-              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放自绘钱包图标
-              // （灰卡露出+黑钱包身+白扣，用户定版），
-              // 大小样式和铃铛一致（36x36、body semibold、按压0.88），
-              // 圆形玻璃底由系统工具栏给，不要文字不要自绘胶囊
-              Button {
-                  Haptics.tap()
-                  showGameBill = true
-              } label: {
-                  WalletBillIcon()
-                      .frame(width: 36, height: 36)
-                      .contentShape(Rectangle())
-              }
-              .buttonStyle(PressSpringButtonStyle(scale: 0.88))
-              .accessibilityLabel("游戏账单")
-          }
           ToolbarItem(placement: .navigationBarTrailing) {
               creditBellButton
           }
@@ -4584,6 +4482,27 @@ struct ContentView: View {
 
     private func withCommonSheets<V: View>(_ view: V) -> some View {
         view
+.confirmationDialog("添加菜单", isPresented: $showAddMenu, titleVisibility: .hidden) {
+    Button("添加账号") {
+        Haptics.tap()
+        showAdd = true
+    }
+    Button("记录") {
+        Haptics.tap()
+        if store.accounts.isEmpty { showNoAccountAlert = true }
+        else { showOneTapRecord = true }
+    }
+    Button("添加游戏") {
+        Haptics.tap()
+        if store.accounts.isEmpty { showNoAccountAlert = true }
+        else { showOneTapAdd = true }
+    }
+    Button(syncingAll ? "同步中…" : "同步") {
+        requestSyncAll()
+    }
+    .disabled(syncingAll)
+    Button("取消", role: .cancel) {}
+}
 .sheet(isPresented: $showAdd) { AddAccountView() }
 .sheet(isPresented: $showCreditNotices) { CreditNoticeListView() }
 .photosPicker(isPresented: $showAvatarPicker, selection: $avatarItem, matching: .images)
@@ -4697,12 +4616,17 @@ struct ContentView: View {
     }
 
     private func selectTab(_ tab: BottomTab) {
+        // 中间加号只弹菜单不切页，震动导航那边已发
+        if tab == .add {
+            showAddMenu = true
+            return
+        }
         guard selectedTab != tab else { return }
         // 页面按方向滑入：新页小幅 offset+淡入，旧页直接消失，
         // 不交叉淡入就不会重叠闪烁；弹簧收得稳（阻尼大）不晃。
         // 选中胶囊的跟手/落格动画在 BottomCapsuleBarView 里面，不受影响。
         // 震动由导航那边在跨格时发，这里不再发，免得一下震两次
-        let order: [BottomTab] = [.home, .recent, .my]
+        let order: [BottomTab] = [.home, .recent, .wallet, .my]
         if let from = order.firstIndex(of: selectedTab),
            let to = order.firstIndex(of: tab) {
             pageSlideFromTrailing = to > from
