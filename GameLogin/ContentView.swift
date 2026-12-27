@@ -4096,8 +4096,6 @@ struct ContentView: View {
     @State private var avatarMessage: String?
     // 首页右上角小铃铛：点开看信用分变化通知列表
     @State private var showCreditNotices = false
-    // 底部中间加号点开的菜单（添加账号/记录/添加游戏/同步），不切页
-    @State private var showAddMenu = false
     // 整行点击选中项：点行只置选中，列表层 navigationDestination 推详情
     @State private var selectedAccountID: UUID?
     @State private var selectedGameName: String?
@@ -4257,8 +4255,8 @@ struct ContentView: View {
             get: { selectedTab },
             set: { tab in
                 if tab == .add {
-                    Haptics.tap()
-                    showAddMenu = true
+                    // 加号不切页：点按被底部中间的系统 Menu 锚点接住弹菜单，
+                    // 万一落到这里也只拦截不切页，选中态留原页签
                     return
                 }
                 if tab == .home { headerCollapse.reset() }
@@ -4491,56 +4489,49 @@ struct ContentView: View {
                             : "通知")
     }
 
-    private func addMenuButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            Haptics.tap()
-            showAddMenu = false
-            action()
-        } label: {
-            Text(title)
-                .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .contentShape(Rectangle())
+    // 底部中间加号的系统菜单：用系统 Menu，不自绘气泡（用户定）。
+    // Menu 必须有真实锚点才弹得出来，系统 TabBar 的加号格子挂不了 Menu，
+    // 所以在底部中间盖一个透明的 Menu 锚点接住点按，样子还是下面
+    // 导航格子里的加号图标；点开是系统小菜单，贴着加号上方弹。
+    // 键盘弹起导航收起时锚点一起藏，不挡键盘
+    @ViewBuilder
+    private var addSystemMenu: some View {
+        if !keyboardVisible && !searchFocused {
+            Menu {
+                Button("添加账号") {
+                    Haptics.tap()
+                    showAdd = true
+                }
+                Button("记录") {
+                    Haptics.tap()
+                    if store.accounts.isEmpty { showNoAccountAlert = true }
+                    else { showOneTapRecord = true }
+                }
+                Button("添加游戏") {
+                    Haptics.tap()
+                    if store.accounts.isEmpty { showNoAccountAlert = true }
+                    else { showOneTapAdd = true }
+                }
+                Button(syncingAll ? "同步中…" : "同步") {
+                    requestSyncAll()
+                }
+                .disabled(syncingAll)
+            } label: {
+                Color.clear
+                    .frame(width: 72, height: 72)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("添加菜单")
+            // 锚点贴屏幕底算，不按安全区算，不然旧系统胶囊栏的
+            // 加号中心落在锚点下面点不中
+            .ignoresSafeArea(.container, edges: .bottom)
+            .padding(.bottom, 12)
         }
-        .buttonStyle(.plain)
     }
 
     private func withCommonSheets<V: View>(_ view: V) -> some View {
         view
-.overlay(alignment: .bottom) {
-    if showAddMenu {
-        ZStack {
-            Color.black.opacity(0.08)
-                .ignoresSafeArea()
-                .onTapGesture { showAddMenu = false }
-            VStack(spacing: 0) {
-                addMenuButton("添加账号") { showAdd = true }
-                Divider()
-                addMenuButton("记录") {
-                    if store.accounts.isEmpty { showNoAccountAlert = true }
-                    else { showOneTapRecord = true }
-                }
-                Divider()
-                addMenuButton("添加游戏") {
-                    if store.accounts.isEmpty { showNoAccountAlert = true }
-                    else { showOneTapAdd = true }
-                }
-                Divider()
-                addMenuButton(syncingAll ? "同步中…" : "同步") {
-                    requestSyncAll()
-                }
-                .disabled(syncingAll)
-            }
-            .frame(width: 176)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-            .padding(.bottom, 96)
-            .transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
-        }
-        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: showAddMenu)
-    }
-}
+.overlay(alignment: .bottom) { addSystemMenu }
 .sheet(isPresented: $showAdd) { AddAccountView() }
 .sheet(isPresented: $showCreditNotices) { CreditNoticeListView() }
 .photosPicker(isPresented: $showAvatarPicker, selection: $avatarItem, matching: .images)
@@ -4654,9 +4645,9 @@ struct ContentView: View {
     }
 
     private func selectTab(_ tab: BottomTab) {
-        // 中间加号只弹菜单不切页，震动导航那边已发
+        // 中间加号不切页：点按被底部中间的系统 Menu 锚点接住弹菜单，
+        // 拖动落格到加号也只弹回原页签，不切页
         if tab == .add {
-            showAddMenu = true
             return
         }
         guard selectedTab != tab else { return }
