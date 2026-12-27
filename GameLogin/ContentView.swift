@@ -4598,19 +4598,25 @@ struct ContentView: View {
     Text("先添加账号，再用一键记录、一键添加游戏和一键同步。")
 }
 .messageAlert("一键同步", message: $syncMessage)
-.itemAlert(deleteAccountTitle, item: $toDelete) { account in
-    Button("取消", role: .cancel) {}
-    Button("确认删除", role: .destructive) {
-        // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影。
-        // iOS 27 玻璃弹窗淡出比旧系统慢，0.35 秒时弹窗还没消失、
-        // 下面行已经上移，弹窗文字和名字叠在一起（真机视频已验），
-        // 等 0.8 秒弹窗彻底没了再删行
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            store.deleteAccount(account)
+.alert(deleteAccountTitle, isPresented: Binding(
+    get: { toDelete != nil },
+    set: { if !$0 { toDelete = nil } })) {
+    if let account = toDelete {
+        Button("取消", role: .cancel) {}
+        Button("确认删除", role: .destructive) {
+            // 确认框先收完再删行，免得弹窗动画和行消失叠在一起重影。
+            // iOS 27 玻璃弹窗淡出比旧系统慢，0.35 秒时弹窗还没消失、
+            // 下面行已经上移，弹窗文字和名字叠在一起（真机视频已验），
+            // 等 0.8 秒弹窗彻底没了再删行
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                store.deleteAccount(account)
+            }
         }
     }
-} message: { account in
-    Text("「\(account.name)」和它里面的 \(account.games.count) 个游戏记录会一起删掉，删了找不回来。")
+} message: {
+    if let account = toDelete {
+        Text("「\(account.name)」和它里面的 \(account.games.count) 个游戏记录会一起删掉，删了找不回来。")
+    }
 }
     }
 
@@ -5268,11 +5274,17 @@ struct BackupView: View {
                 }
                 .ignoresSafeArea()
             }
-            .itemAlert("覆盖恢复？", item: $pending) { item in
-                Button("取消", role: .cancel) {}
-                Button("确认覆盖", role: .destructive) { restore(item.payload) }
-            } message: { item in
-                Text(restoreMessage(item))
+            .alert("覆盖恢复？", isPresented: Binding(
+                get: { pending != nil },
+                set: { if !$0 { pending = nil } })) {
+                if let item = pending {
+                    Button("取消", role: .cancel) {}
+                    Button("确认覆盖", role: .destructive) { restore(item.payload) }
+                }
+            } message: {
+                if let item = pending {
+                    Text(restoreMessage(item))
+                }
             }
             .messageAlert("备份", message: $message)
     }
@@ -6439,17 +6451,23 @@ struct AccountDetailView: View {
                 .sheet(item: $speedProfileGame) { item in
                     EditSpeedProfileView(accountID: accountID, game: item)
                 }
-                .itemAlert("删除这个游戏？", item: $toDelete) { item in
-                    Button("取消", role: .cancel) {}
-                    Button("确认删除", role: .destructive) {
-                        // 同首页删账号：等弹窗彻底淡出再删行，
-                        // 免得弹窗文字和上移的行叠在一起重影
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                            store.deleteGame(accountID: accountID, gameID: item.id)
+                .alert("删除这个游戏？", isPresented: Binding(
+                    get: { toDelete != nil },
+                    set: { if !$0 { toDelete = nil } })) {
+                    if let item = toDelete {
+                        Button("取消", role: .cancel) {}
+                        Button("确认删除", role: .destructive) {
+                            // 同首页删账号：等弹窗彻底淡出再删行，
+                            // 免得弹窗文字和上移的行叠在一起重影
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                store.deleteGame(accountID: accountID, gameID: item.id)
+                            }
                         }
                     }
-                } message: { item in
-                    Text("「\(item.name)」在这个\(account.accountKindLabel)下的记录会删掉，删了找不回来。")
+                } message: {
+                    if let item = toDelete {
+                        Text("「\(item.name)」在这个\(account.accountKindLabel)下的记录会删掉，删了找不回来。")
+                    }
                 }
             } else {
                 Text("这个账号已经删掉了").foregroundColor(.secondary)
@@ -12926,16 +12944,6 @@ extension View {
         }
     }
 
-    // item 版 alert 单独走这里：巨型 body 里直接写 .alert(title, item:)
-    // 编译器重载解析会超时误报参数标签错（201 构建失败教训），
-    // 抽出来带明确泛型，调用处只传标题和绑定
-    func itemAlert<Item: Identifiable, Actions: View, Message: View>(
-        _ title: String, item: Binding<Item?>,
-        @ViewBuilder actions: @escaping (Item) -> Actions,
-        @ViewBuilder message: @escaping (Item) -> Message) -> some View {
-        alert(LocalizedStringKey(title), item: item,
-              actions: actions, message: message)
-    }
 }
 
 func creditUpdatedLine(updated: Date, platform: String?) -> String {
