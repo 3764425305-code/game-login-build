@@ -352,27 +352,28 @@ struct PressSpringButtonStyle: ButtonStyle {
 }
 
 // 游戏账单自绘钱包图标：上面灰色卡片露出，下面黑色钱包身带白扣。
-// 尺寸跟铃铛图标同级（约26x22），深色模式钱包身变白、扣变黑，不糊成一团。
+// 尺寸跟底部导航其他图标同级（22x20），五格按钮大小一样，
+// 加号和钱包不要大一圈（用户2026-12-28定）；深色模式钱包身变白、扣变黑。
 struct WalletBillIcon: View {
     var body: some View {
         ZStack {
             // 露出的灰色卡片
             RoundedRectangle(cornerRadius: 4, style: .continuous)
                 .fill(Color.secondary.opacity(0.55))
-                .frame(width: 20, height: 14)
-                .offset(y: -5)
+                .frame(width: 17, height: 12)
+                .offset(y: -4)
             // 黑色钱包身
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(Color.primary)
-                .frame(width: 26, height: 17)
-                .offset(y: 3.5)
+                .frame(width: 22, height: 15)
+                .offset(y: 3)
             // 白扣
             Circle()
                 .fill(Color(.systemBackground))
-                .frame(width: 5, height: 5)
-                .offset(x: 8, y: 3.5)
+                .frame(width: 4, height: 4)
+                .offset(x: 7, y: 3)
         }
-        .frame(width: 26, height: 24)
+        .frame(width: 22, height: 20)
     }
 }
 
@@ -3402,7 +3403,7 @@ struct BottomCapsuleBarView: View {
             Image(systemName: icon)
                 // 只有图标动：点中放大弹一下，拖动时在透镜下放大；
                 // 字不动、不跟着缩放
-                .font(tab == .add ? .title3.weight(.semibold) : .body)
+                .font(.body.weight(tab == .add ? .semibold : .regular))
                 .scaleEffect(pressed ? 1.38 : lensScale)
                 .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
                 .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
