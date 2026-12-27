@@ -159,7 +159,8 @@ enum QQCreditFetcher {
 
     private static func direct(urlString: String, cookieHeader: String,
                                referer: String,
-                               ua: String = userAgent) async -> Outcome {
+                               ua: String = userAgent,
+                               loginStatus: Bool = false) async -> Outcome {
         guard let url = URL(string: urlString) else {
             return Outcome(ok: false, text: "地址错")
         }
@@ -190,6 +191,9 @@ enum QQCreditFetcher {
                                 + "，钥匙可能过期")
                     }
                 }
+            }
+            if loginStatus {
+                return Outcome(ok: true, text: "成功 登录态还在（无分数）")
             }
             let score = try CreditParser.parseScore(data)
             return Outcome(ok: true, text: "成功 信用分 \(score)")
@@ -258,6 +262,25 @@ enum QQCreditFetcher {
             ua: wxUserAgent)
     }
 
+    // 电脑网页版 gamecredit 官方脚本核对（2026-12-27）：
+    // /api/{qq|wx}/proxy/query_common_credit_detail，loginMode 只有 qq/wx，
+    // 返回含 favorite_games 与分数数据；/api/credit/login_status 只查登录态。
+    static func testDetail(cookie: String, mode: String) async -> Outcome {
+        await direct(
+            urlString: "https://gamecredit.qq.com/api/\(mode)"
+                + "/proxy/query_common_credit_detail",
+            cookieHeader: cookie,
+            referer: "https://gamecredit.qq.com/")
+    }
+
+    static func testLoginStatus(cookie: String) async -> Outcome {
+        await direct(
+            urlString: "https://gamecredit.qq.com/api/credit/login_status",
+            cookieHeader: cookie,
+            referer: "https://gamecredit.qq.com/",
+            loginStatus: true)
+    }
+
     // 微信扫码后正版实际走的查分路：同一把钥匙调 C 接口
     static func testWX2(cookie: String) async -> Outcome {
         let outcome = await testC(cookie: cookie)
@@ -310,6 +333,14 @@ struct ContentView: View {
                 IfaceDef(id: "C", title: "C 接口",
                          detail: "gamecredit.qq.com\nquery_common_credit",
                          autoTest: true),
+                IfaceDef(id: "E", title: "E 电脑网页版",
+                         detail: "gamecredit.qq.com\n"
+                             + "api/qq/proxy/query_common_credit_detail",
+                         autoTest: true),
+                IfaceDef(id: "F", title: "F 电脑网页登录态",
+                         detail: "gamecredit.qq.com\n"
+                             + "api/credit/login_status（无分数）",
+                         autoTest: true),
                 IfaceDef(id: "D", title: "诊断（不是直测）",
                          detail: "换新会话后再测C", autoTest: false)
             ]
@@ -321,6 +352,14 @@ struct ContentView: View {
             IfaceDef(id: "WX2", title: "微信接口2",
                      detail: "正版微信扫码后实际走的\n"
                          + "gamecredit.qq.com C接口",
+                     autoTest: true),
+            IfaceDef(id: "WX3", title: "微信接口3 电脑网页版",
+                     detail: "gamecredit.qq.com\n"
+                         + "api/wx/proxy/query_common_credit_detail",
+                     autoTest: true),
+            IfaceDef(id: "WX4", title: "微信接口4 电脑网页登录态",
+                     detail: "gamecredit.qq.com\n"
+                         + "api/credit/login_status（无分数）",
                      autoTest: true)
         ]
     }
@@ -630,6 +669,14 @@ struct ContentView: View {
             outcome = await QQCreditFetcher.testWX1(cookie: cookie)
         case "WX2":
             outcome = await QQCreditFetcher.testWX2(cookie: cookie)
+        case "E":
+            outcome = await QQCreditFetcher.testDetail(cookie: cookie,
+                                                       mode: "qq")
+        case "WX3":
+            outcome = await QQCreditFetcher.testDetail(cookie: cookie,
+                                                       mode: "wx")
+        case "F", "WX4":
+            outcome = await QQCreditFetcher.testLoginStatus(cookie: cookie)
         default:
             outcome = await QQCreditFetcher.testCRefreshed(cookie: cookie)
         }
