@@ -4498,14 +4498,14 @@ struct ContentView: View {
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
           ToolbarItem(placement: .navigationBarLeading) {
-              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放¥图标，
+              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放钱包图标，
               // 大小样式和铃铛一致（36x36、body semibold、按压0.88），
               // 圆形玻璃底由系统工具栏给，不要文字不要自绘胶囊
               Button {
                   Haptics.tap()
                   showGameBill = true
               } label: {
-                  Image(systemName: "yensign")
+                  Image(systemName: "wallet.pass.fill")
                       .font(.body.weight(.semibold))
                       .foregroundColor(.primary)
                       .frame(width: 36, height: 36)
