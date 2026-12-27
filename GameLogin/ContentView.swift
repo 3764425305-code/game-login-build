@@ -12981,6 +12981,8 @@ struct AddGameBillBindingView: View {
     @State private var selectedAccountID: UUID?
     @State private var manualName = ""
     @State private var errorText: String?
+    // 点了已接入的号时的提示（保存会覆盖换新）
+    @State private var boundPrompt: String?
 
     private var chosenName: String {
         if let id = selectedAccountID,
@@ -13013,16 +13015,18 @@ struct AddGameBillBindingView: View {
                     Text("微信打开领取记录页，Stream 抓 myorder 请求，复制为 cURL 粘进来。钥匙只存手机钥匙串，不显示。")
                 }
                 Section {
-                    if store.accounts.isEmpty {
-                        Text("还没有账号，下面手动打名字")
+                    // 只显示微信号，QQ号不显示（领取记录是微信的）
+                    let wechatAccounts = store.accounts.filter { $0.creditPlatform != "QQ" }
+                    if wechatAccounts.isEmpty {
+                        Text("还没有微信号，下面手动打名字")
                             .font(.footnote)
                             .foregroundColor(.secondary)
                     } else {
-                        // 全部账号自动换行显示：已接带✓已接，没接灰一点
+                        // 微信号自动换行：已接入白底绿边绿点，没接入白底灰字灰边，不写已接/没接
                         let boundIDs = boundAccountIDs
                         let boundNames = boundAccountNames
                         ChipFlowLayout(spacing: 8) {
-                            ForEach(store.accounts) { account in
+                            ForEach(wechatAccounts) { account in
                                 let bound = boundIDs.contains(account.id)
                                     || boundNames.contains(account.name)
                                 let selected = selectedAccountID == account.id
@@ -13030,17 +13034,20 @@ struct AddGameBillBindingView: View {
                                     Haptics.tap()
                                     selectedAccountID = account.id
                                     manualName = ""
+                                    boundPrompt = bound
+                                        ? "「\(account.name)」已接入，保存会覆盖换新，旧账单记录不丢。"
+                                        : nil
                                 } label: {
-                                    HStack(spacing: 4) {
+                                    HStack(spacing: 6) {
                                         if bound {
-                                            Image(systemName: "checkmark")
-                                                .font(.caption.weight(.bold))
+                                            Circle()
+                                                .fill(selected ? Color.white : Tokens.satisfiedGreen)
+                                                .frame(width: 8, height: 8)
                                         }
                                         Text(account.name)
                                             .font(.subheadline.weight(.semibold))
-                                        Text(bound ? "已接" : "没接")
-                                            .font(.caption2.weight(.semibold))
-                                            .opacity(0.75)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
@@ -13048,24 +13055,39 @@ struct AddGameBillBindingView: View {
                                                      : bound ? .primary : .secondary)
                                     .background(selected
                                                 ? Color(red: 1, green: 0.36, blue: 0.62)
-                                                : bound
-                                                ? Tokens.satisfiedGreen.opacity(0.15)
-                                                : Tokens.secondaryButtonBackground(dark: colorScheme == .dark).opacity(0.6),
+                                                : colorScheme == .dark
+                                                ? Tokens.secondaryButtonBackground(dark: true)
+                                                : Color.white,
                                                 in: Capsule())
+                                    .overlay(
+                                        Capsule().stroke(
+                                            selected ? Color(red: 1, green: 0.36, blue: 0.62)
+                                                : bound ? Tokens.satisfiedGreen
+                                                : Color.secondary.opacity(0.35),
+                                            lineWidth: bound && !selected ? 1.5 : 1)
+                                    )
                                 }
                                 .buttonStyle(PressSpringButtonStyle(scale: 0.95))
                             }
                         }
                         .padding(.vertical, 4)
+                        if let boundPrompt {
+                            Text(boundPrompt)
+                                .font(.footnote)
+                                .foregroundColor(Tokens.satisfiedGreen)
+                        }
                     }
                     TextField("或手动打名字", text: $manualName)
                         .onChange(of: manualName) { value in
-                            if !value.isEmpty { selectedAccountID = nil }
+                            if !value.isEmpty {
+                                selectedAccountID = nil
+                                boundPrompt = nil
+                            }
                         }
                 } header: {
                     Text("这个接口是哪个号的").textCase(nil)
                 } footer: {
-                    Text("带✓已接的是已接接口的号，灰色没接的是还没接。同号已有接口时保存会覆盖换新，旧账单记录不丢。")
+                    Text("只显示微信号。绿边带绿点的是已接入的号，点它保存会覆盖换新，旧账单记录不丢。")
                 }
                 if let errorText {
                     Section {
