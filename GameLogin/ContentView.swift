@@ -604,7 +604,7 @@ extension View {
 
 // 胶囊分段切换：选中主题色底，未选浅灰底灰字；全 App 同类切换统一用这个
 struct CapsuleSegmentedPicker: View {
-    @EnvironmentObject var store: AppStore
+    // 不订阅 store：body 不用它，订阅只会让每次发布都重绘这个小控件
     @Binding var useCustomDate: Bool
     @Environment(\.colorScheme) var colorScheme
     @Namespace private var pillNamespace
@@ -1066,7 +1066,19 @@ final class AppStore: ObservableObject {
     @Published var qqCreditAccountIDs: Set<UUID> = []
     // 信用分变化通知列表（App 内小铃铛）：新的在最前面，存本机 UserDefaults
     @Published var creditNotices: [CreditChangeNotice] = CreditChangeNotice.loadAll() {
-        didSet { CreditChangeNotice.saveAll(creditNotices) }
+        didSet { scheduleNoticeSave() }
+    }
+    // 通知落盘防抖后台写（同 accounts 的 scheduleSave 模式）：
+    // 同步时连续改通知只编码写一次，不在主线程同步 JSON 编码卡滑动
+    private let noticeSaveQueue = DispatchQueue(label: "wechatGame.noticeSave",
+                                                qos: .utility)
+    private var pendingNoticeSave: DispatchWorkItem?
+    private func scheduleNoticeSave() {
+        let snapshot = creditNotices
+        pendingNoticeSave?.cancel()
+        let work = DispatchWorkItem { CreditChangeNotice.saveAll(snapshot) }
+        pendingNoticeSave = work
+        noticeSaveQueue.asyncAfter(deadline: .now() + 0.3, execute: work)
     }
     var unreadCreditNoticeCount: Int {
         creditNotices.reduce(0) { $0 + ($1.isRead ? 0 : 1) }
@@ -1124,8 +1136,10 @@ final class AppStore: ObservableObject {
         guard let a = accounts.firstIndex(where: { $0.id == accountID })
         else { return }
         let old = accounts[a].qbBalance
+        // 余额没变不赋值：赋值会触发整页发布+落盘，同步时白白掉帧
+        guard old != qb else { return }
         accounts[a].qbBalance = qb
-        guard let old, old != qb else { return }
+        guard let old else { return }
         pruneOldNotices()
         let exists = creditNotices.contains {
             $0.accountID == accountID && $0.kind == "qbChange"
@@ -1186,19 +1200,19 @@ final class AppStore: ObservableObject {
         }
         let changed = creditNotices.first(where: { $0.kind == "returnActivity" })?
             .returnLines != lines
-        var notice = CreditChangeNotice(
-            accountID: lines[0].accountID, accountName: "QQ飞车回归活跃",
-            kind: "returnActivity", returnLines: lines)
-        if !changed,
-           let old = creditNotices.first(where: { $0.kind == "returnActivity" }) {
-            notice.id = old.id
-            notice.isRead = old.isRead
-            notice.date = old.date
-        }
-        creditNotices.removeAll { $0.kind == "returnActivity" }
-        creditNotices.insert(notice, at: 0)
-        if creditNotices.count > 100 {
-            creditNotices.removeLast(creditNotices.count - 100)
+        // 内容没变不删不插：以前每次同步都删+插，哪怕一模一样，
+        // 白触发发布和落盘；本地通知的同日去重在下面照常走
+        if changed {
+            let notice = CreditChangeNotice(
+                accountID: lines[0].accountID, accountName: "QQ飞车回归活跃",
+                kind: "returnActivity", returnLines: lines)
+            var notices = creditNotices
+            notices.removeAll { $0.kind == "returnActivity" }
+            notices.insert(notice, at: 0)
+            if notices.count > 100 {
+                notices.removeLast(notices.count - 100)
+            }
+            creditNotices = notices
         }
         // 有号今天没登录才弹本地通知；当天同内容只弹一次
         guard lines.contains(where: { $0.state == "notLogged" }) else { return }
@@ -1360,18 +1374,24 @@ final class AppStore: ObservableObject {
     private let saveQueue = DispatchQueue(label: "wechatGame.save", qos: .utility)
     private var pendingSave: DispatchWorkItem?
 
-    private var dir: URL {
+    // 目录 URL 只算一次缓存：以前每次访问都 createDirectory，
+    // scheduleSave 每次落盘都连带反复 syscall。static let 线程安全只初始化一次
+    private static let cachedDir: URL = {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let d = base.appendingPathComponent("wechatGame", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
-    }
-    private var avatarDir: URL {
-        let d = dir.appendingPathComponent("avatars", isDirectory: true)
+    }()
+    private static let cachedAvatarDir: URL = {
+        let d = cachedDir.appendingPathComponent("avatars", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
-    }
-    private var indexURL: URL { dir.appendingPathComponent("accounts.json") }
+    }()
+    private static let cachedIndexURL: URL =
+        cachedDir.appendingPathComponent("accounts.json")
+    private var dir: URL { Self.cachedDir }
+    private var avatarDir: URL { Self.cachedAvatarDir }
+    private var indexURL: URL { Self.cachedIndexURL }
 
     init() {
         // 只读已有本机数据；新装没有 accounts.json 时保持空列表，由用户自己添加。
@@ -1430,15 +1450,17 @@ final class AppStore: ObservableObject {
     }
     // 回归活动记一天：只有打了回归标签的账号、QQ飞车、活动开始日之后的自然天才记；
     // 同一天多次只记一次。手动改登录时间不走这里，不会误加
-    private func noteReturnActiveDay(accountIndex a: Int, game: GameItem, loginDate: Date) {
-        guard accounts[a].hasReturnTag, game.isQQSpeed,
-              let start = accounts[a].returnActivityStartDay else { return }
+    // 在本地副本上记活跃天，调用方改完一次赋值，只发布一次
+    private func noteReturnActiveDay(account: inout WeChatAccount,
+                                     game: GameItem, loginDate: Date) {
+        guard account.hasReturnTag, game.isQQSpeed,
+              let start = account.returnActivityStartDay else { return }
         let key = WeChatAccount.dayKey(loginDate)
         guard key >= start, key <= WeChatAccount.dayKey(Date()) else { return }
-        var days = accounts[a].returnActiveDays ?? []
+        var days = account.returnActiveDays ?? []
         guard !days.contains(key) else { return }
         days.append(key)
-        accounts[a].returnActiveDays = days.sorted()
+        account.returnActiveDays = days.sorted()
     }
     // 保存合并到后台队列防抖：连续改数据只写一次盘，不卡主线程滑动
     private func scheduleSave() {
@@ -1546,12 +1568,16 @@ final class AppStore: ObservableObject {
     func record(accountID: UUID, gameID: UUID) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }),
               let g = accounts[a].games.firstIndex(where: { $0.id == gameID }) else { return }
-        accounts[a].games[g].lastLogin = Date()
-        accounts[a].games[g].notRegistered = nil
-        accounts[a].games[g].noRecord = nil
-        accounts[a].games[g].manualRecordedAt = Date()
+        // 本地副本改完一次赋值：逐字段改 accounts 会逐次发布整页
+        var account = accounts[a]
+        let now = Date()
+        account.games[g].lastLogin = now
+        account.games[g].notRegistered = nil
+        account.games[g].noRecord = nil
+        account.games[g].manualRecordedAt = now
         // 手动记录成功算今天登录：回归账号飞车活跃加一天（同日只加一次）
-        noteReturnActiveDay(accountIndex: a, game: accounts[a].games[g], loginDate: Date())
+        noteReturnActiveDay(account: &account, game: account.games[g], loginDate: now)
+        if account != accounts[a] { accounts[a] = account }
     }
     // 不小心点到记录：撤销恢复点之前的日期和标记
     func undoRecord(accountID: UUID, gameID: UUID, date: Date, notRegistered: Bool?,
@@ -1666,26 +1692,29 @@ final class AppStore: ObservableObject {
     func recordAccountsGames(accountIDs: Set<UUID>,
                              games: [(name: String, iconURL: String?)]) {
         let now = Date()
-        for a in accounts.indices where accountIDs.contains(accounts[a].id) {
+        // 全部账号×游戏在本地副本里改完，一次赋值只发布一次
+        var updated = accounts
+        for a in updated.indices where accountIDs.contains(updated[a].id) {
             for game in games {
-                if let g = accounts[a].games.firstIndex(where: { $0.name == game.name }) {
-                    accounts[a].games[g].lastLogin = now
-                    accounts[a].games[g].notRegistered = nil
-                    accounts[a].games[g].noRecord = nil
-                    if accounts[a].games[g].iconURL == nil {
-                        accounts[a].games[g].iconURL = game.iconURL
+                if let g = updated[a].games.firstIndex(where: { $0.name == game.name }) {
+                    updated[a].games[g].lastLogin = now
+                    updated[a].games[g].notRegistered = nil
+                    updated[a].games[g].noRecord = nil
+                    if updated[a].games[g].iconURL == nil {
+                        updated[a].games[g].iconURL = game.iconURL
                     }
                     // 一键记录算今天登录，回归账号飞车活跃记一天
-                    noteReturnActiveDay(accountIndex: a,
-                                        game: accounts[a].games[g], loginDate: now)
+                    noteReturnActiveDay(account: &updated[a],
+                                        game: updated[a].games[g], loginDate: now)
                 } else {
                     let item = GameItem(name: game.name,
                                         iconURL: game.iconURL, lastLogin: now)
-                    accounts[a].games.append(item)
-                    noteReturnActiveDay(accountIndex: a, game: item, loginDate: now)
+                    updated[a].games.append(item)
+                    noteReturnActiveDay(account: &updated[a], game: item, loginDate: now)
                 }
             }
         }
+        if updated != accounts { accounts = updated }
     }
 
     // 一键添加游戏：把一个游戏加到所选所有微信号；
@@ -1694,16 +1723,18 @@ final class AppStore: ObservableObject {
                            lastLogin: Date, noRecord: Bool = false) -> (added: Int, skipped: Int) {
         var added = 0
         var skipped = 0
-        for a in accounts.indices where accountIDs.contains(accounts[a].id) {
-            if accounts[a].games.contains(where: { $0.name == name }) {
+        var updated = accounts
+        for a in updated.indices where accountIDs.contains(updated[a].id) {
+            if updated[a].games.contains(where: { $0.name == name }) {
                 skipped += 1
             } else {
-                accounts[a].games.append(GameItem(name: name, iconURL: iconURL,
+                updated[a].games.append(GameItem(name: name, iconURL: iconURL,
                                                   lastLogin: min(lastLogin, Date()),
                                                   noRecord: noRecord ? true : nil))
                 added += 1
             }
         }
+        if updated != accounts { accounts = updated }
         return (added, skipped)
     }
 
@@ -2304,10 +2335,11 @@ final class AppStore: ObservableObject {
                 added += 1
             }
         }
-        accounts[a] = account
         for entry in returnLoginDates {
-            noteReturnActiveDay(accountIndex: a, game: entry.game, loginDate: entry.date)
+            noteReturnActiveDay(account: &account, game: entry.game, loginDate: entry.date)
         }
+        // 没变化不赋值：同步结果和本地一样时不触发整页发布+落盘
+        if account != accounts[a] { accounts[a] = account }
         // 单号同步完成刷新回归通知；一键同步时由 syncAllCK 最后统一刷新一次
         if refreshReturnNotice { refreshReturnActivityNotice() }
         return (updated, added,
@@ -3546,7 +3578,7 @@ extension View {
 }
 
 struct HomeHeaderView: View {
-    @ObservedObject var store: AppStore
+    // 不订阅 store：body 只用搜索框，订阅会让每次发布都重绘顶部区
     @Binding var search: String
     var onFocusChange: (Bool) -> Void
     @FocusState private var searchFocused: Bool
@@ -3792,25 +3824,40 @@ struct CreditNoticeListView: View {
 struct NavigationBarBackgroundFix: UIViewRepresentable {
     var dark: Bool
 
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> UIView {
         let view = UIView()
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
-        DispatchQueue.main.async { apply(from: view) }
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { apply(from: view, coordinator: coordinator) }
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        DispatchQueue.main.async { apply(from: uiView) }
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { apply(from: uiView, coordinator: coordinator) }
     }
 
-    private func apply(from view: UIView) {
+    // 同一个导航栏、深浅没变就不重设外观：以前每次 update 都新建
+    // appearance 赋四个属性，滑动重绘时反复做无用功
+    final class Coordinator {
+        var appliedDark: Bool?
+        weak var appliedNavBar: UINavigationBar?
+    }
+
+    private func apply(from view: UIView, coordinator: Coordinator) {
         var responder: UIResponder? = view
         while let current = responder, !(current is UIViewController) {
             responder = current.next
         }
         guard let navBar = (responder as? UIViewController)?
             .navigationController?.navigationBar else { return }
+        guard coordinator.appliedDark != dark
+                || coordinator.appliedNavBar !== navBar else { return }
+        coordinator.appliedDark = dark
+        coordinator.appliedNavBar = navBar
         let appearance = UINavigationBarAppearance()
         appearance.configureWithOpaqueBackground()
         appearance.backgroundColor = dark
@@ -3929,11 +3976,25 @@ struct ContentView: View {
     // 碎屏机 iOS 16 用自定义胶囊栏兜底（81 版样子 + 右边单独圆加号）。
     @ViewBuilder
     var body: some View {
-        if #available(iOS 26.0, *) {
-            nativeBody
-        } else {
-            legacyBody
+        Group {
+            if #available(iOS 26.0, *) {
+                nativeBody
+            } else {
+                legacyBody
+            }
         }
+        // 搜索/账号/键盘监听只在根上挂一份：以前 pageModifiers 三页
+        // 各挂一份，每敲一个搜索字 computeGameGroups 全量算三遍
+        .onChange(of: search) { _ in
+            cachedGroups = computeGameGroups()
+            if !query.isEmpty { headerCollapse.reset() }
+        }
+        .onChange(of: store.accounts) { _ in
+            if !query.isEmpty { cachedGroups = computeGameGroups() }
+            if store.accounts.isEmpty { headerCollapse.reset() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
 
     // 原生导航：首页/最近/我的三格，透镜拖动、点按回弹全是系统效果。
@@ -4100,7 +4161,6 @@ struct ContentView: View {
     ZStack(alignment: .top) {
       HeaderHostingView(model: headerCollapse,
                         content: HomeHeaderView(
-                            store: store,
                             search: $search,
                             onFocusChange: { searchFocused = $0 }))
         .frame(maxWidth: .infinity)
@@ -4225,14 +4285,7 @@ struct ContentView: View {
                                         showBell: Bool) -> some View {
         view
   .pageBackground()
-  .onChange(of: search) { _ in
-      cachedGroups = computeGameGroups()
-      if !query.isEmpty { headerCollapse.reset() }
-  }
-  .onChange(of: store.accounts) { _ in
-      if !query.isEmpty { cachedGroups = computeGameGroups() }
-      if store.accounts.isEmpty { headerCollapse.reset() }
-  }
+  // 搜索/账号/键盘监听在根 body 只挂一份，这里不再重复挂
   // 顶部导航栏只留标题；加号和我的都挪到底部悬浮胶囊导航
   .navigationTitle(title)
   .toolbar {
@@ -4257,8 +4310,6 @@ struct ContentView: View {
   // 不透明，不用毛玻璃对下面滚动的列表每帧做模糊
   .background(NavigationBarBackgroundFix(dark: colorScheme == .dark))
   .ignoresSafeArea(.keyboard, edges: .bottom)
-  .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
-  .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     .toolbar((searchFocused || keyboardVisible) ? .hidden : .visible, for: .tabBar)
     }
 
@@ -8521,7 +8572,25 @@ enum CKParser {
         return min(a.count, b.count)
     }
 
+    // 规范化结果缓存：isQQSpeed/returnThreshold 每行每帧都调，
+    // 游戏名就那么些，算过一次存起来，不再反复 lowercased+过滤分配
+    private static var normalizedCache: [String: String] = [:]
+    private static let normalizedCacheLock = NSLock()
+
     private static func normalize(_ name: String) -> String {
+        normalizedCacheLock.lock()
+        let hit = normalizedCache[name]
+        normalizedCacheLock.unlock()
+        if let hit { return hit }
+        let result = normalizeUncached(name)
+        normalizedCacheLock.lock()
+        if normalizedCache.count > 512 { normalizedCache.removeAll() }
+        normalizedCache[name] = result
+        normalizedCacheLock.unlock()
+        return result
+    }
+
+    private static func normalizeUncached(_ name: String) -> String {
         var s = name.lowercased()
         // 去掉括号后缀，如「王者荣耀（微信版）」
         if let idx = s.firstIndex(where: { $0 == "(" || $0 == "（" }) {
