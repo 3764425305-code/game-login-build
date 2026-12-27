@@ -160,7 +160,8 @@ enum QQCreditFetcher {
     private static func direct(urlString: String, cookieHeader: String,
                                referer: String,
                                ua: String = userAgent,
-                               loginStatus: Bool = false) async -> Outcome {
+                               loginStatus: Bool = false,
+                               detail: Bool = false) async -> Outcome {
         guard let url = URL(string: urlString) else {
             return Outcome(ok: false, text: "地址错")
         }
@@ -193,7 +194,12 @@ enum QQCreditFetcher {
                 }
             }
             if loginStatus {
-                return Outcome(ok: true, text: "成功 登录态还在（无分数）")
+                return Outcome(ok: true,
+                               text: "成功 登录态还在（无分数，只看登录态）")
+            }
+            if detail {
+                return Outcome(ok: true,
+                               text: Self.detailText(data))
             }
             let score = try CreditParser.parseScore(data)
             return Outcome(ok: true, text: "成功 信用分 \(score)")
@@ -203,6 +209,56 @@ enum QQCreditFetcher {
         } catch {
             return Outcome(ok: false,
                            text: "失败 网络（\(error.localizedDescription)）")
+        }
+    }
+
+    // detail 返回：官方脚本只从它取 data.favorite_games，
+    // 分数 creditData.score 走的是 query_common_credit，不是 detail。
+    // 所以这里不报信用分，只列返回里分数相关字段名=值，真机核对。
+    private static func detailText(_ data: Data) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else {
+            return "成功 detail活着（返回不是JSON对象）"
+        }
+        let body = (root["data"] as? [String: Any]) ?? root
+        let games = (body["favorite_games"] as? [Any])?.count
+        var fields: [String] = []
+        collectScoreFields(body, path: "", into: &fields)
+        var text = "成功 detail活着（无信用分，官方只用它取"
+            + "favorite_games"
+            + (games.map { "=\($0)个" } ?? "，返回里没这个字段")
+            + "）"
+        text += fields.isEmpty
+            ? "；返回里没有score/credit/level/point字段"
+            : "；相关字段：" + fields.prefix(12).joined(separator: ", ")
+        return text
+    }
+
+    private static func collectScoreFields(_ value: Any, path: String,
+                                           into fields: inout [String]) {
+        if let dict = value as? [String: Any] {
+            for (k, v) in dict.sorted(by: { $0.key < $1.key }) {
+                if k == "favorite_games" { continue }
+                collectScoreFields(v, path: path.isEmpty ? k
+                                   : path + "." + k, into: &fields)
+            }
+            return
+        }
+        if let array = value as? [Any] {
+            for v in array {
+                collectScoreFields(v, path: path, into: &fields)
+            }
+            return
+        }
+        let lower = path.lowercased()
+        guard lower.contains("score") || lower.contains("credit")
+                || lower.contains("level") || lower.contains("point")
+        else { return }
+        if let n = value as? NSNumber,
+           CFGetTypeID(n) != CFBooleanGetTypeID() {
+            fields.append("\(path)=\(n.stringValue)")
+        } else if let t = value as? String, t.count <= 20 {
+            fields.append("\(path)=\(t)")
         }
     }
 
@@ -264,13 +320,14 @@ enum QQCreditFetcher {
 
     // 电脑网页版 gamecredit 官方脚本核对（2026-12-27）：
     // /api/{qq|wx}/proxy/query_common_credit_detail，loginMode 只有 qq/wx，
-    // 返回含 favorite_games 与分数数据；/api/credit/login_status 只查登录态。
+    // 官方只从它取 data.favorite_games，不取分数（真机曾把别的字段误报成1分）；
+    // /api/credit/login_status 无分数，只查登录态。
     static func testDetail(cookie: String, mode: String) async -> Outcome {
         await direct(
             urlString: "https://gamecredit.qq.com/api/\(mode)"
                 + "/proxy/query_common_credit_detail",
             cookieHeader: cookie,
-            referer: "https://gamecredit.qq.com/")
+            referer: "https://gamecredit.qq.com/", detail: true)
     }
 
     static func testLoginStatus(cookie: String) async -> Outcome {
@@ -321,8 +378,10 @@ struct ContentView: View {
     private let timer = Timer.publish(every: 15, on: .main,
                                       in: .common).autoconnect()
 
-    private var ifaces: [IfaceDef] {
-        if platform == "QQ" {
+    private var ifaces: [IfaceDef] { ifaces(for: platform) }
+
+    private func ifaces(for p: String) -> [IfaceDef] {
+        if p == "QQ" {
             return [
                 IfaceDef(id: "A", title: "A 接口",
                          detail: "gamesafe.qq.com\nquery_common_credit",
@@ -339,7 +398,7 @@ struct ContentView: View {
                          autoTest: true),
                 IfaceDef(id: "F", title: "F 电脑网页登录态",
                          detail: "gamecredit.qq.com\n"
-                             + "api/credit/login_status（无分数）",
+                             + "api/credit/login_status（无分数，只看登录态）",
                          autoTest: true),
                 IfaceDef(id: "D", title: "诊断（不是直测）",
                          detail: "换新会话后再测C", autoTest: false)
@@ -359,7 +418,7 @@ struct ContentView: View {
                      autoTest: true),
             IfaceDef(id: "WX4", title: "微信接口4 电脑网页登录态",
                      detail: "gamecredit.qq.com\n"
-                         + "api/credit/login_status（无分数）",
+                         + "api/credit/login_status（无分数，只看登录态）",
                      autoTest: true)
         ]
     }
@@ -449,7 +508,7 @@ struct ContentView: View {
                     status = "自动测已关。"
                 }
             }
-            Text("只测当前页的接口，顺序一个个测。某接口第一次失败就标记失效、不再测它，其他继续。")
+            Text("QQ和微信两页一起测，顺序一个个测，切页不影响。某接口第一次失败就标记失效、不再测它，其他继续。")
                 .font(.body).foregroundColor(.secondary)
             Text("测的时候保持测试版打开、别划掉，iOS后台不保证自动测。插电挂着测，自动测开着时屏幕会常亮。")
                 .font(.body.bold()).foregroundColor(.orange)
@@ -463,10 +522,12 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func entries(_ iface: String) -> [HistoryEntry] {
-        guard let scanTime = scanTimes[platform] else { return [] }
+    private func entries(_ iface: String,
+                         on p: String? = nil) -> [HistoryEntry] {
+        let p = p ?? platform
+        guard let scanTime = scanTimes[p] else { return [] }
         return history.filter {
-            $0.platform == platform && $0.iface == iface
+            $0.platform == p && $0.iface == iface
                 && $0.time >= scanTime
         }.sorted { $0.time < $1.time }
     }
@@ -587,10 +648,10 @@ struct ContentView: View {
             .requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    private func notifyDead(_ iface: IfaceDef) {
+    private func notifyDead(_ iface: IfaceDef, on p: String) {
         let content = UNMutableNotificationContent()
         content.title = "信用分接口失效"
-        content.body = "\(platform == "QQ" ? "QQ" : "微信")"
+        content.body = "\(p == "QQ" ? "QQ" : "微信")"
             + "\(iface.title)第一次失败，已标记失效。"
         content.sound = .default
         let request = UNNotificationRequest(
@@ -633,19 +694,26 @@ struct ContentView: View {
     }
 
     private func checkAuto() {
-        guard autoOn, running == nil, cookies[platform] != nil,
+        guard autoOn, running == nil,
               let nextAuto, now >= nextAuto else { return }
         self.nextAuto = now.addingTimeInterval(300)
-        let targets = ifaces.filter {
-            $0.autoTest && entries($0.id).first(where: { !$0.ok }) == nil
+        // QQ 和微信两页一起测：顺序一个个，不并发，切页不影响
+        var targets: [(platform: String, iface: IfaceDef)] = []
+        for p in ["QQ", "WX"] where cookies[p] != nil {
+            for iface in ifaces(for: p) where iface.autoTest
+                && entries(iface.id, on: p)
+                    .first(where: { !$0.ok }) == nil {
+                targets.append((platform: p, iface: iface))
+            }
         }
         guard !targets.isEmpty else {
-            status = "当前页接口都已失效，自动测停了。重新扫码再开。"
+            status = "两页接口都已失效或没扫码，自动测没得测。重新扫码再开。"
             return
         }
         Task { @MainActor in
-            for iface in targets {
-                await runOne(iface.id, auto: true)
+            for target in targets {
+                await runOne(target.iface.id, auto: true,
+                             on: target.platform)
             }
         }
     }
@@ -653,12 +721,13 @@ struct ContentView: View {
     private func run(_ id: String, auto: Bool) {
         guard running == nil else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task { @MainActor in await runOne(id, auto: auto) }
+        Task { @MainActor in await runOne(id, auto: auto, on: platform) }
     }
 
     @MainActor
-    private func runOne(_ id: String, auto: Bool) async {
-        guard let cookie = cookies[platform], running == nil else { return }
+    private func runOne(_ id: String, auto: Bool,
+                        on p: String) async {
+        guard let cookie = cookies[p], running == nil else { return }
         running = id
         let outcome: QQCreditFetcher.Outcome
         switch id {
@@ -680,16 +749,16 @@ struct ContentView: View {
         default:
             outcome = await QQCreditFetcher.testCRefreshed(cookie: cookie)
         }
-        let wasAlive = entries(id).first(where: { !$0.ok }) == nil
+        let wasAlive = entries(id, on: p).first(where: { !$0.ok }) == nil
         history.append(HistoryEntry(
-            platform: platform, iface: id, time: Date(),
+            platform: p, iface: id, time: Date(),
             ok: outcome.ok, text: outcome.text, auto: auto))
         saveHistory()
         running = nil
         now = Date()
         if !outcome.ok && wasAlive,
-           let iface = ifaces.first(where: { $0.id == id }) {
-            notifyDead(iface)
+           let iface = ifaces(for: p).first(where: { $0.id == id }) {
+            notifyDead(iface, on: p)
         }
         UINotificationFeedbackGenerator()
             .notificationOccurred(outcome.ok ? .success : .error)
