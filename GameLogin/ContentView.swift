@@ -4511,12 +4511,18 @@ struct ContentView: View {
     // Menu 必须有真实锚点才弹得出来，系统 TabBar 的加号格子挂不了 Menu，
     // 所以锚点盖在底部中间接住点按。加号只由锚点画一次（粗一点、
     // 跟其他图标一样大，用户定），导航格子只留透明占位——以前格子画
-    // 一个、锚点盖一层，两个叠着有影。224真机加号浮起来太高，
-    // 225压低对齐其他图标中心（原生栏中心离屏底约52pt，胶囊栏约48pt）。
+    // 一个、锚点盖一层，两个叠着有影。224/225/226真机加号还是浮
+    // 起来太高：overlay 底边在安全区里（还被 TabBar 顶着），padding
+    // 按屏底算少算了约38pt，225只压7pt位置几乎没变。227直接 offset
+    // 下移38pt（胶囊栏34pt），中心跟其他图标齐平。
     // 点开是系统小菜单，贴着加号上方弹；键盘弹起导航收起时一起藏
     private var addMenuBottomPadding: CGFloat {
         if #available(iOS 26.0, *) { return 24 }
         return 20
+    }
+    private var addMenuOffsetY: CGFloat {
+        if #available(iOS 26.0, *) { return 38 }
+        return 34
     }
 
     @ViewBuilder
@@ -4555,12 +4561,15 @@ struct ContentView: View {
                 }
                 .frame(width: 72, height: 56)
                 .contentShape(Rectangle())
+                // 影子：系统 Menu 默认按钮样式给 label 加了玻璃影，
+                // 真机加号边上一圈影；plain 样式+影清零只剩黑圆本身
+                .shadow(color: .clear, radius: 0, x: 0, y: 0)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("添加菜单")
-            // 锚点贴屏幕底算，不按安全区算；底距让加号中心跟其他
-            // 图标中心齐平（原生栏 24+28=52，胶囊栏 20+28=48）
             .ignoresSafeArea(.container, edges: .bottom)
             .padding(.bottom, addMenuBottomPadding)
+            .offset(y: addMenuOffsetY)
         }
     }
 
