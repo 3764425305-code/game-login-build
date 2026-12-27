@@ -913,6 +913,10 @@ struct BackupPayload: Codable {
     var qqCreditCKs: [String: CKCredential]?
     // 保存的区服名单：可选，旧备份没有时照常导入（从账号已填区服自动收）
     var savedZones: [String]?
+    // 游戏账单：记录+接口绑定+接口钥匙（跟 CK 一样含钥匙，备份别发别人）
+    var gameBillRecords: [GameBillRecord]?
+    var gameBillBindings: [GameBillBinding]?
+    var gameBillCredentials: [String: GameBillCredential]?
     var gameCount: Int { accounts.reduce(0) { $0 + $1.games.count } }
     var ckCount: Int { cks?.count ?? 0 }
     var creditCKCount: Int { creditCKs?.count ?? 0 }
@@ -1066,6 +1070,9 @@ final class AppStore: ObservableObject {
     @Published var creditAccountIDs: Set<UUID> = []
     // 已存 QQ 登录 CK 的号 id 集合（CK 本体存钥匙串，与信用分链接分开）
     @Published var qqCreditAccountIDs: Set<UUID> = []
+    // 游戏账单绑定与记录（钥匙在钥匙串，loadGameBill 启动时读本机）
+    @Published var gameBillBindings: [GameBillBinding] = []
+    @Published var gameBillRecords: [GameBillRecord] = []
     // 保存的区服名单（所有游戏共用）：填区服保存时自动进名单，胶囊点选，
     // 长按删。存本机 UserDefaults，备份导出导入带上
     @Published var savedZones: [String] =
@@ -1430,6 +1437,7 @@ final class AppStore: ObservableObject {
     init() {
         // 只读已有本机数据；新装没有 accounts.json 时保持空列表，由用户自己添加。
         load()
+        loadGameBill()
         collectSavedZones(from: accounts)
         ckAccountIDs = Set(accounts.map(\.id).filter { CKStore.load(accountID: $0) != nil })
         creditAccountIDs = Set(accounts.map(\.id).filter { CreditStore.load(accountID: $0) != nil })
@@ -1813,12 +1821,21 @@ final class AppStore: ObservableObject {
                 qqCreditCKs[account.id.uuidString] = credential
             }
         }
+        var billCredentials: [String: GameBillCredential] = [:]
+        for binding in gameBillBindings {
+            if let credential = GameBillStore.load(bindingID: binding.id) {
+                billCredentials[binding.id.uuidString] = credential
+            }
+        }
         let payload = BackupPayload(version: 2, exportedAt: Date(),
                                     accounts: accounts, avatars: avatars,
                                     cks: cks.isEmpty ? nil : cks,
                                     creditCKs: creditCKs.isEmpty ? nil : creditCKs,
                                     qqCreditCKs: qqCreditCKs.isEmpty ? nil : qqCreditCKs,
-                                    savedZones: savedZones.isEmpty ? nil : savedZones)
+                                    savedZones: savedZones.isEmpty ? nil : savedZones,
+                                    gameBillRecords: gameBillRecords.isEmpty ? nil : gameBillRecords,
+                                    gameBillBindings: gameBillBindings.isEmpty ? nil : gameBillBindings,
+                                    gameBillCredentials: billCredentials.isEmpty ? nil : billCredentials)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1902,6 +1919,38 @@ final class AppStore: ObservableObject {
             }.prefix(200).map { $0 }
             if payload.savedZones?.isEmpty == true { payload.savedZones = nil }
         }
+        // 游戏账单逐条清理：坏的只丢那条，钥匙只认 myorder 地址
+        if let records = payload.gameBillRecords {
+            var seen = Set<String>()
+            payload.gameBillRecords = records.filter {
+                !$0.accountName.isEmpty && $0.accountName.count <= 64
+                    && $0.appName.count <= 128 && $0.prizeName.count <= 256
+                    && $0.ctime > 0 && seen.insert($0.id).inserted
+            }.prefix(100000).map { $0 }
+            if payload.gameBillRecords?.isEmpty == true { payload.gameBillRecords = nil }
+        }
+        if let bindings = payload.gameBillBindings {
+            var seen = Set<UUID>()
+            payload.gameBillBindings = bindings.filter {
+                !$0.accountName.isEmpty && $0.accountName.count <= 64
+                    && seen.insert($0.id).inserted
+            }.prefix(200).map { $0 }
+            if payload.gameBillBindings?.isEmpty == true { payload.gameBillBindings = nil }
+        }
+        if let credentials = payload.gameBillCredentials {
+            let bindingIDs = Set((payload.gameBillBindings ?? []).map { $0.id.uuidString })
+            payload.gameBillCredentials = credentials.filter {
+                bindingIDs.contains($0.key)
+                    && $0.value.url.hasPrefix("https://game.weixin.qq.com/")
+                    && $0.value.url.contains("myorder")
+                    && $0.value.url.count <= 8192
+                    && $0.value.headers.count <= 64
+                    && $0.value.headers.values.allSatisfy { $0.count <= 32768 }
+            }
+            if payload.gameBillCredentials?.isEmpty == true {
+                payload.gameBillCredentials = nil
+            }
+        }
         // 头像坏/超限只丢那张，账号游戏照常恢复（恢复时缺头像自动置空）
         payload.avatars = payload.avatars.filter { _, avatarData in
             guard avatarData.count <= 5 * 1024 * 1024,
@@ -1960,6 +2009,19 @@ final class AppStore: ObservableObject {
         var oldCKs: [UUID: CKCredential] = [:]
         var oldCreditCKs: [UUID: CKCredential] = [:]
         var oldQQCreditCKs: [UUID: CKCredential] = [:]
+        let oldBillBindings = gameBillBindings
+        var oldBillCredentials: [UUID: GameBillCredential] = [:]
+        for binding in oldBillBindings {
+            if let credential = GameBillStore.load(bindingID: binding.id) {
+                oldBillCredentials[binding.id] = credential
+            }
+        }
+        let restoredBillBindings = payload.gameBillBindings ?? []
+        let restoredBillCredentials: [(UUID, GameBillCredential)] =
+            (payload.gameBillCredentials ?? [:]).compactMap {
+                guard let id = UUID(uuidString: $0.key) else { return nil }
+                return (id, $0.value)
+            }
         for id in touchedIDs {
             if let credential = CKStore.load(accountID: id) { oldCKs[id] = credential }
             if let credential = CreditStore.load(accountID: id) { oldCreditCKs[id] = credential }
@@ -1980,6 +2042,12 @@ final class AppStore: ObservableObject {
             for (id, credential) in restoredQQCreditCKs {
                 try QQCreditStore.save(credential, accountID: id)
             }
+            for binding in oldBillBindings + restoredBillBindings {
+                GameBillStore.delete(bindingID: binding.id)
+            }
+            for (id, credential) in restoredBillCredentials {
+                try GameBillStore.save(credential, bindingID: id)
+            }
         } catch {
             for id in touchedIDs {
                 CKStore.delete(accountID: id)
@@ -1995,6 +2063,12 @@ final class AppStore: ObservableObject {
             for (id, credential) in oldQQCreditCKs {
                 try? QQCreditStore.save(credential, accountID: id)
             }
+            for binding in oldBillBindings + restoredBillBindings {
+                GameBillStore.delete(bindingID: binding.id)
+            }
+            for (id, credential) in oldBillCredentials {
+                try? GameBillStore.save(credential, bindingID: id)
+            }
             for file in writtenFiles { try? FileManager.default.removeItem(at: file) }
             throw BackupError.restoreFailed
         }
@@ -2005,6 +2079,10 @@ final class AppStore: ObservableObject {
         // 区名单跟备份走：备份里的名单为准，再把账号已填的区补收进来
         savedZones = payload.savedZones ?? []
         collectSavedZones(from: accounts)
+        // 游戏账单跟备份走（旧备份没有就清空，跟 CK 口径一致）
+        gameBillBindings = restoredBillBindings
+        gameBillRecords = (payload.gameBillRecords ?? []).sorted { $0.ctime > $1.ctime }
+        saveGameBill()
         for account in oldAccounts {
             if let fileName = account.avatarFileName {
                 let safeName = (fileName as NSString).lastPathComponent
@@ -4373,6 +4451,27 @@ struct ContentView: View {
       // 原生导航三页各一份 pageModifiers，靠 showBell 分，不看 selectedTab
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
+          ToolbarItem(placement: .navigationBarLeading) {
+              NavigationLink {
+                  GameBillView()
+              } label: {
+                  HStack(spacing: 5) {
+                      Image(systemName: "yensign.circle.fill")
+                          .foregroundColor(Color(red: 1, green: 0.36, blue: 0.62))
+                      Text("游戏账单")
+                          .font(.subheadline.weight(.semibold))
+                          .foregroundColor(.primary)
+                  }
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 7)
+                  .background(Tokens.cardBackground(dark: colorScheme == .dark),
+                              in: Capsule())
+                  .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
+                  .shadow(color: Color.black.opacity(0.06), radius: 6, y: 2)
+              }
+              .buttonStyle(PressSpringButtonStyle(scale: 0.94))
+              .accessibilityLabel("游戏账单")
+          }
           ToolbarItem(placement: .navigationBarTrailing) {
               creditBellButton
           }
@@ -12039,6 +12138,698 @@ struct CKPasteView: View {
         } catch {
             gameMessage = error.localizedDescription
             workingGame = false
+        }
+    }
+}
+
+// MARK: - 游戏账单（用户2026-12-28定）：微信领取记录 myorder 接口，
+// 每号粘贴一条 cURL 绑账号，同步自动翻页拉完，按天汇总现金。
+// 钥匙只存钥匙串，界面不显示 key/uin/Cookie 值；记录存本机，备份带上。
+
+struct GameBillBinding: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var accountID: UUID?
+    var accountName: String
+    var lastSyncAt: Date?
+}
+
+struct GameBillRecord: Identifiable, Codable, Equatable {
+    var id: String
+    var accountName: String
+    var appName: String
+    var prizeName: String
+    var amountFen: Int?
+    var ctime: Int64
+    var state: Int?
+    var type: Int?
+    var actid: String?
+    var date: Date { Date(timeIntervalSince1970: TimeInterval(ctime)) }
+}
+
+struct GameBillCredential: Codable {
+    var url: String
+    var headers: [String: String]
+    var method: String
+    var body: String?
+}
+
+enum GameBillStore {
+    private static let service = "com.kiko.gamelogin.gamebill"
+    static func save(_ credential: GameBillCredential, bindingID: UUID) throws {
+        let data = try JSONEncoder().encode(credential)
+        delete(bindingID: bindingID)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: bindingID.uuidString,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else {
+            throw GameBillError.human("钥匙串保存失败，再试一次")
+        }
+    }
+    static func load(bindingID: UUID) -> GameBillCredential? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: bindingID.uuidString,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return try? JSONDecoder().decode(GameBillCredential.self, from: data)
+    }
+    static func delete(bindingID: UUID) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: bindingID.uuidString
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+}
+
+enum GameBillError: LocalizedError {
+    case human(String)
+    var errorDescription: String? {
+        switch self { case .human(let m): return m }
+    }
+}
+
+enum GameBillParser {
+    // 粘贴整条 myorder cURL：取地址、-H 头、-b Cookie、方法与请求体
+    static func parseCurl(_ text: String) throws -> GameBillCredential {
+        let urlPattern = #"https://game\.weixin\.qq\.com[^\s'"\\]*myorder[^\s'"\\]*"#
+        guard let regex = try? NSRegularExpression(pattern: urlPattern),
+              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(m.range, in: text) else {
+            throw GameBillError.human("没认出领取记录接口，把 Stream 里 myorder 那条整条复制为 cURL 再粘贴")
+        }
+        var headers: [String: String] = [:]
+        let headerPattern = #"-H\s+['"]([^:'"]+):\s*([^'"]*)['"]"#
+        if let hr = try? NSRegularExpression(pattern: headerPattern) {
+            for match in hr.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+                if let kr = Range(match.range(at: 1), in: text),
+                   let vr = Range(match.range(at: 2), in: text) {
+                    let key = String(text[kr]).trimmingCharacters(in: .whitespaces)
+                    if key.lowercased() != "content-length" {
+                        headers[key] = String(text[vr]).trimmingCharacters(in: .whitespaces)
+                    }
+                }
+            }
+        }
+        let cookiePattern = #"(?:-b|--cookie)\s+['"]([^'"]*)['"]"#
+        if headers.keys.first(where: { $0.lowercased() == "cookie" }) == nil,
+           let cr = try? NSRegularExpression(pattern: cookiePattern),
+           let cm = cr.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let vr = Range(cm.range(at: 1), in: text) {
+            headers["Cookie"] = String(text[vr])
+        }
+        var method = "GET"
+        let methodPattern = #"(?:-X|--request)\s+['"]?([A-Za-z]+)"#
+        if let mr = try? NSRegularExpression(pattern: methodPattern),
+           let mm = mr.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let vr = Range(mm.range(at: 1), in: text) {
+            method = String(text[vr]).uppercased()
+        }
+        var body: String?
+        let bodyPattern = #"(?:--data(?:-raw|-binary)?|-d)\s+['"]([^'"]*)['"]"#
+        if let br = try? NSRegularExpression(pattern: bodyPattern),
+           let bm = br.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let vr = Range(bm.range(at: 1), in: text) {
+            body = String(text[vr])
+            if method == "GET" { method = "POST" }
+        }
+        return GameBillCredential(url: String(text[range]), headers: headers,
+                                  method: method, body: body)
+    }
+
+    // 金额从奖品名解析：1元现金 / 0.1元现金 / 5毛 / 5角；解析不到返回 nil
+    static func amountFen(from prizeName: String) -> Int? {
+        let patterns: [(String, Double)] = [
+            (#"([0-9]+(?:\.[0-9]+)?)\s*元"#, 100),
+            (#"([0-9]+(?:\.[0-9]+)?)\s*[毛角]"#, 10),
+        ]
+        for (pattern, factor) in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let m = regex.firstMatch(in: prizeName,
+                                           range: NSRange(prizeName.startIndex..., in: prizeName)),
+                  let range = Range(m.range(at: 1), in: prizeName),
+                  let value = Double(prizeName[range]) else { continue }
+            return Int((value * factor).rounded())
+        }
+        return nil
+    }
+
+    static func moneyText(_ fen: Int) -> String {
+        String(format: "%.2f", Double(fen) / 100)
+    }
+}
+
+enum GameBillFetcher {
+    // 逐页拉完：cursor 翻页，拉满 total 或没有下一页停，上限防死循环
+    static func fetchAll(credential: GameBillCredential,
+                         accountName: String) async throws -> [GameBillRecord] {
+        var records: [GameBillRecord] = []
+        var cursor: String? = "0"
+        var seenCursors: Set<String> = []
+        var total: Int?
+        for _ in 0..<500 {
+            guard let current = cursor, !seenCursors.contains(current) else { break }
+            seenCursors.insert(current)
+            let page = try await fetchPage(credential: credential, cursor: current,
+                                           accountName: accountName)
+            records.append(contentsOf: page.records)
+            if let t = page.total { total = t }
+            if let total, records.count >= total { break }
+            if page.records.isEmpty { break }
+            cursor = page.nextCursor
+            if cursor == nil || cursor == "0" || cursor == "" { break }
+        }
+        return records
+    }
+
+    private static func fetchPage(credential: GameBillCredential, cursor: String,
+                                  accountName: String)
+        async throws -> (records: [GameBillRecord], nextCursor: String?, total: Int?) {
+        guard var comps = URLComponents(string: credential.url) else {
+            throw GameBillError.human("接口地址不对，重新抓一条粘贴")
+        }
+        var items = comps.queryItems ?? []
+        func setItem(_ name: String, _ value: String) {
+            if let i = items.firstIndex(where: { $0.name == name }) {
+                items[i].value = value
+            } else {
+                items.append(URLQueryItem(name: name, value: value))
+            }
+        }
+        setItem("cmd", "get")
+        setItem("cursor", cursor)
+        setItem("length", "20")
+        comps.queryItems = items
+        guard let url = comps.url else {
+            throw GameBillError.human("接口地址不对，重新抓一条粘贴")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = credential.method
+        req.timeoutInterval = 15
+        for (key, value) in credential.headers {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        if let body = credential.body, !body.isEmpty {
+            req.httpBody = Data(body.utf8)
+        }
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw GameBillError.human("网络没通，检查网络再同步")
+        }
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let payload = root["data"] as? [String: Any] else {
+            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        }
+        if let errcode = (root["errcode"] as? NSNumber)?.intValue, errcode != 0 {
+            throw GameBillError.human("接口可能过期了，重新抓一条粘贴换上")
+        }
+        let list = payload["list"] as? [[String: Any]] ?? []
+        let records: [GameBillRecord] = list.map { item in
+            let appName = (item["appname"] as? String) ?? "游戏"
+            let prizeName = (item["name"] as? String) ?? ""
+            let ctime = (item["ctime"] as? NSNumber)?.int64Value
+                ?? Int64(item["ctime"] as? String ?? "") ?? 0
+            return GameBillRecord(
+                id: "\(accountName)|\(ctime)|\(prizeName)|\(appName)",
+                accountName: accountName,
+                appName: appName,
+                prizeName: prizeName,
+                amountFen: GameBillParser.amountFen(from: prizeName),
+                ctime: ctime,
+                state: (item["state"] as? NSNumber)?.intValue,
+                type: (item["type"] as? NSNumber)?.intValue,
+                actid: (item["actid"] as? NSNumber).map { String($0.int64Value) }
+                    ?? (item["actid"] as? String))
+        }
+        let nextCursor = (payload["next_cursor"] as? NSNumber).map { String($0.int64Value) }
+            ?? (payload["next_cursor"] as? String)
+        let total = (payload["total"] as? NSNumber)?.intValue
+            ?? Int(payload["total"] as? String ?? "")
+        return (records, nextCursor, total)
+    }
+}
+
+extension AppStore {
+    // 游戏账单绑定与记录存本机 UserDefaults（钥匙在钥匙串，不进这里）
+    func loadGameBill() {
+        if let data = UserDefaults.standard.data(forKey: "wechatGame.gameBillBindings.v1"),
+           let decoded = try? JSONDecoder().decode([GameBillBinding].self, from: data) {
+            gameBillBindings = decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: "wechatGame.gameBillRecords.v1"),
+           let decoded = try? JSONDecoder().decode([GameBillRecord].self, from: data) {
+            gameBillRecords = decoded.sorted { $0.ctime > $1.ctime }
+        }
+    }
+    func saveGameBill() {
+        if let data = try? JSONEncoder().encode(gameBillBindings) {
+            UserDefaults.standard.set(data, forKey: "wechatGame.gameBillBindings.v1")
+        }
+        if let data = try? JSONEncoder().encode(gameBillRecords) {
+            UserDefaults.standard.set(data, forKey: "wechatGame.gameBillRecords.v1")
+        }
+    }
+    // 添加/换接口：同号已有绑定就覆盖钥匙，不新增一条
+    func saveGameBillBinding(accountID: UUID?, accountName: String,
+                             text: String) throws {
+        let credential = try GameBillParser.parseCurl(text)
+        let name = accountName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            throw GameBillError.human("先选这个接口是哪个号的")
+        }
+        if let index = gameBillBindings.firstIndex(where: {
+            ($0.accountID != nil && $0.accountID == accountID)
+                || $0.accountName == name
+        }) {
+            try GameBillStore.save(credential, bindingID: gameBillBindings[index].id)
+            gameBillBindings[index].accountID = accountID
+            gameBillBindings[index].accountName = name
+        } else {
+            let binding = GameBillBinding(accountID: accountID, accountName: name)
+            try GameBillStore.save(credential, bindingID: binding.id)
+            gameBillBindings.append(binding)
+        }
+        saveGameBill()
+    }
+    func deleteGameBillBinding(_ binding: GameBillBinding) {
+        GameBillStore.delete(bindingID: binding.id)
+        gameBillBindings.removeAll { $0.id == binding.id }
+        saveGameBill()
+    }
+    // 同步全部绑定号：逐号翻页拉完，只加新记录；失败的号写清名字
+    @MainActor
+    func syncGameBill() async -> (added: Int, failures: [String]) {
+        var added = 0
+        var failures: [String] = []
+        var known = Set(gameBillRecords.map(\.id))
+        var merged = gameBillRecords
+        for index in gameBillBindings.indices {
+            let binding = gameBillBindings[index]
+            guard let credential = GameBillStore.load(bindingID: binding.id) else {
+                failures.append("\(binding.accountName)：接口没了，重新粘贴一次")
+                continue
+            }
+            do {
+                let fetched = try await GameBillFetcher.fetchAll(
+                    credential: credential, accountName: binding.accountName)
+                for record in fetched where known.insert(record.id).inserted {
+                    merged.append(record)
+                    added += 1
+                }
+                gameBillBindings[index].lastSyncAt = Date()
+            } catch {
+                failures.append("\(binding.accountName)：\(error.localizedDescription)")
+            }
+        }
+        if added > 0 {
+            gameBillRecords = merged.sorted { $0.ctime > $1.ctime }
+        }
+        saveGameBill()
+        return (added, failures)
+    }
+}
+
+// 游戏账单页：顶部渐变汇总卡 + 同步/添加接口 + 按天分组记录
+struct GameBillView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.colorScheme) var colorScheme
+    @State private var showAdd = false
+    @State private var syncing = false
+    @State private var message: String?
+    @State private var toDelete: GameBillBinding?
+    // 汇总与分组只在记录变化时算一次，滑动不重算
+    @State private var totalFen = 0
+    @State private var todayFen = 0
+    @State private var monthFen = 0
+    @State private var groups: [(day: String, title: String, fen: Int,
+                                 records: [GameBillRecord])] = []
+
+    private func refresh() {
+        let cal = Calendar.current
+        let now = Date()
+        var total = 0, today = 0, month = 0
+        var byDay: [String: (title: String, fen: Int, records: [GameBillRecord])] = [:]
+        var order: [String] = []
+        for record in store.gameBillRecords {
+            let fen = record.amountFen ?? 0
+            total += fen
+            if cal.isDate(record.date, inSameDayAs: now) { today += fen }
+            if cal.isDate(record.date, equalTo: now, toGranularity: .month) {
+                month += fen
+            }
+            let day = WeChatAccount.dayKey(record.date)
+            if byDay[day] == nil {
+                let c = cal.dateComponents([.month, .day], from: record.date)
+                byDay[day] = ("\(c.month ?? 0)月\(c.day ?? 0)日", 0, [])
+                order.append(day)
+            }
+            byDay[day]?.fen += fen
+            byDay[day]?.records.append(record)
+        }
+        totalFen = total; todayFen = today; monthFen = month
+        groups = order.sorted(by: >).map {
+            (day: $0, title: byDay[$0]?.title ?? $0,
+             fen: byDay[$0]?.fen ?? 0, records: byDay[$0]?.records ?? [])
+        }
+    }
+
+    var body: some View {
+        List {
+            Section {
+                summaryCard
+                    .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 4, trailing: 20))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                HStack(spacing: 10) {
+                    Button {
+                        Haptics.tap()
+                        sync()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if syncing { ProgressView().tint(.white) }
+                            Text(syncing ? "同步中…" : "同步领取记录")
+                                .font(.body.weight(.semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .foregroundColor(Tokens.onPrimary(dark: colorScheme == .dark))
+                        .background(Tokens.primary(dark: colorScheme == .dark),
+                                    in: Capsule())
+                    }
+                    .buttonStyle(PressSpringButtonStyle(scale: 0.97))
+                    .disabled(syncing || store.gameBillBindings.isEmpty)
+                    .opacity(store.gameBillBindings.isEmpty ? 0.45 : 1)
+                    Button {
+                        Haptics.tap()
+                        showAdd = true
+                    } label: {
+                        Text("添加接口")
+                            .font(.body.weight(.semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 13)
+                            .foregroundColor(.primary)
+                            .background(Tokens.cardBackground(dark: colorScheme == .dark),
+                                        in: Capsule())
+                    }
+                    .buttonStyle(PressSpringButtonStyle(scale: 0.97))
+                }
+                .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 2, trailing: 20))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                if let message {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 4, trailing: 20))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            if !store.gameBillBindings.isEmpty {
+                Section {
+                    ForEach(store.gameBillBindings) { binding in
+                        HStack(spacing: 10) {
+                            Image(systemName: "yensign.circle.fill")
+                                .foregroundColor(Color(red: 1, green: 0.36, blue: 0.62))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(binding.accountName)
+                                    .font(.body.weight(.semibold))
+                                Text(binding.lastSyncAt.map {
+                                    "上次同步 " + Self.timeText($0)
+                                } ?? "还没同步")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Button(role: .destructive) {
+                                Haptics.tap()
+                                toDelete = binding
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("删除\(binding.accountName)的接口")
+                        }
+                        .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
+                    }
+                } header: {
+                    Text("已绑接口（\(store.gameBillBindings.count)个号）")
+                        .textCase(nil)
+                }
+            }
+            if store.gameBillRecords.isEmpty {
+                Section {
+                    VStack(spacing: 8) {
+                        Image(systemName: "yensign.circle")
+                            .font(.largeTitle)
+                            .foregroundColor(.secondary)
+                        Text(store.gameBillBindings.isEmpty
+                             ? "先添加接口：Stream 抓 myorder 复制为 cURL，粘贴进来绑上账号"
+                             : "点同步领取记录，自动翻页拉完")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+            }
+            ForEach(groups, id: \.day) { group in
+                Section {
+                    ForEach(group.records) { record in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(record.appName)
+                                    .font(.body.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("\(record.accountName) · \(record.prizeName) · \(Self.clockText(record.date))")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            if let fen = record.amountFen {
+                                Text("+\(GameBillParser.moneyText(fen))")
+                                    .font(.body.weight(.bold))
+                                    .foregroundColor(Color(red: 0.13, green: 0.72, blue: 0.35))
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
+                    }
+                } header: {
+                    HStack {
+                        Text(group.title)
+                        Spacer()
+                        Text("¥\(GameBillParser.moneyText(group.fen))")
+                            .foregroundColor(Color(red: 0.13, green: 0.72, blue: 0.35))
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .textCase(nil)
+                }
+            }
+            ListBottomSpacer()
+        }
+        .cardList()
+        .pageBackground()
+        .navigationTitle("游戏账单")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { refresh() }
+        .onChange(of: store.gameBillRecords) { _ in refresh() }
+        .sheet(isPresented: $showAdd) { AddGameBillBindingView() }
+        .alert("删除这个接口？", isPresented: Binding(
+            get: { toDelete != nil },
+            set: { if !$0 { toDelete = nil } })) {
+            Button("取消", role: .cancel) { toDelete = nil }
+            Button("确认删除", role: .destructive) {
+                if let binding = toDelete {
+                    store.deleteGameBillBinding(binding)
+                }
+                toDelete = nil
+            }
+        } message: {
+            Text("只删\(toDelete?.accountName ?? "")的接口钥匙，已同步的账单记录保留")
+        }
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("累计领取")
+                .font(.footnote.weight(.semibold))
+                .foregroundColor(.white.opacity(0.85))
+            Text("¥ \(GameBillParser.moneyText(totalFen))")
+                .font(.system(size: 36, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+            HStack(spacing: 14) {
+                Text("今天 ¥\(GameBillParser.moneyText(todayFen))")
+                Text("本月 ¥\(GameBillParser.moneyText(monthFen))")
+                Text("共 \(store.gameBillRecords.count) 条")
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(.white.opacity(0.9))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(
+            LinearGradient(colors: [Color(red: 1, green: 0.36, blue: 0.62),
+                                    Color(red: 1, green: 0.58, blue: 0.10)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color(red: 1, green: 0.45, blue: 0.45).opacity(0.35),
+                radius: 14, y: 6)
+    }
+
+    private func sync() {
+        guard !syncing else { return }
+        syncing = true
+        message = nil
+        Task { @MainActor in
+            let result = await store.syncGameBill()
+            syncing = false
+            var text = result.added > 0
+                ? "同步完成，新加 \(result.added) 条"
+                : "同步完成，没有新记录"
+            if !result.failures.isEmpty {
+                text += "\n" + result.failures.joined(separator: "\n")
+            }
+            message = text
+        }
+    }
+
+    private static func clockText(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: date)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+    private static func timeText(_ date: Date) -> String {
+        let cal = Calendar.current
+        let c = cal.dateComponents([.month, .day, .hour, .minute], from: date)
+        let clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+        return cal.isDateInToday(date) ? "今天 \(clock)"
+            : "\(c.month ?? 0)月\(c.day ?? 0)日 \(clock)"
+    }
+}
+
+// 添加接口：粘贴 cURL + 点选已有账号（也可手动打名字）
+struct AddGameBillBindingView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.colorScheme) var colorScheme
+    @State private var text = ""
+    @State private var selectedAccountID: UUID?
+    @State private var manualName = ""
+    @State private var errorText: String?
+
+    private var chosenName: String {
+        if let id = selectedAccountID,
+           let account = store.accounts.first(where: { $0.id == id }) {
+            return account.name
+        }
+        return manualName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextEditor(text: $text)
+                        .frame(minHeight: 110)
+                        .font(.footnote)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                } header: {
+                    Text("粘贴 myorder 整条 cURL").textCase(nil)
+                } footer: {
+                    Text("微信打开领取记录页，Stream 抓 myorder 请求，复制为 cURL 粘进来。钥匙只存手机钥匙串，不显示。")
+                }
+                Section {
+                    if store.accounts.isEmpty {
+                        Text("还没有账号，下面手动打名字")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(store.accounts) { account in
+                                    Button {
+                                        Haptics.tap()
+                                        selectedAccountID = account.id
+                                        manualName = ""
+                                    } label: {
+                                        Text(account.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 8)
+                                            .foregroundColor(selectedAccountID == account.id
+                                                             ? .white : .primary)
+                                            .background(selectedAccountID == account.id
+                                                        ? Color(red: 1, green: 0.36, blue: 0.62)
+                                                        : Tokens.secondaryButtonBackground(dark: colorScheme == .dark),
+                                                        in: Capsule())
+                                    }
+                                    .buttonStyle(PressSpringButtonStyle(scale: 0.95))
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    TextField("或手动打名字", text: $manualName)
+                        .onChange(of: manualName) { value in
+                            if !value.isEmpty { selectedAccountID = nil }
+                        }
+                } header: {
+                    Text("这个接口是哪个号的").textCase(nil)
+                } footer: {
+                    Text("同号已有接口时保存会覆盖换新，旧账单记录不丢。")
+                }
+                if let errorText {
+                    Section {
+                        Text(errorText)
+                            .font(.footnote)
+                            .foregroundColor(.red)
+                    }
+                }
+            }
+            .navigationTitle("添加接口")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || chosenName.isEmpty)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func save() {
+        do {
+            try store.saveGameBillBinding(accountID: selectedAccountID,
+                                          accountName: chosenName, text: text)
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 }
