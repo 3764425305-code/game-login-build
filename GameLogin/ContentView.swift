@@ -12735,8 +12735,6 @@ struct GameBillView: View {
                                 refresh()
                             } label: {
                                 HStack(spacing: 5) {
-                                    Image(systemName: "yensign.circle.fill")
-                                        .font(.caption)
                                     Text(binding.accountName)
                                         .font(.subheadline.weight(.semibold))
                                         .lineLimit(1)
