@@ -4090,6 +4090,8 @@ struct ContentView: View {
     @State private var avatarMessage: String?
     // 首页右上角小铃铛：点开看信用分变化通知列表
     @State private var showCreditNotices = false
+    // 游戏账单入口同详情页：点按钮置状态，列表层 navigationDestination 推
+    @State private var showGameBill = false
     // 整行点击选中项：点行只置选中，列表层 navigationDestination 推详情
     @State private var selectedAccountID: UUID?
     @State private var selectedGameName: String?
@@ -4444,6 +4446,9 @@ struct ContentView: View {
                                       avatarNamespace: avatarNamespace)
                 }
             }
+            .navigationDestination(isPresented: $showGameBill) {
+                GameBillView()
+            }
             // 顶部让出搜索区的 68，列表本身满高；
             // 上滑时内容从搜索区底下穿过去，收缩不改变滚动位置
             .safeAreaInset(edge: .top, spacing: 0) {
@@ -4486,8 +4491,9 @@ struct ContentView: View {
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
           ToolbarItem(placement: .navigationBarLeading) {
-              NavigationLink {
-                  GameBillView()
+              Button {
+                  Haptics.tap()
+                  showGameBill = true
               } label: {
                   HStack(spacing: 4) {
                       Image(systemName: "yensign.circle.fill")
