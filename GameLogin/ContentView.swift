@@ -350,7 +350,13 @@ struct ContentView: View {
             }
             .padding(20)
         }
-        .onAppear { load() }
+        .onAppear {
+            load()
+            UIApplication.shared.isIdleTimerDisabled = autoOn
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
         .onReceive(timer) { tick in
             now = tick
             checkAuto()
@@ -393,6 +399,7 @@ struct ContentView: View {
                 Text("自动测（每5分钟一轮）").font(.title3.bold())
             }
             .onChange(of: autoOn) { on in
+                UIApplication.shared.isIdleTimerDisabled = on
                 UserDefaults.standard.set(on, forKey: "autoOn")
                 if on {
                     requestNotify()
@@ -405,7 +412,7 @@ struct ContentView: View {
             }
             Text("只测当前页的接口，顺序一个个测。某接口第一次失败就标记失效、不再测它，其他继续。")
                 .font(.body).foregroundColor(.secondary)
-            Text("测的时候保持测试版打开、别划掉，iOS后台不保证自动测。")
+            Text("测的时候保持测试版打开、别划掉，iOS后台不保证自动测。插电挂着测，自动测开着时屏幕会常亮。")
                 .font(.body.bold()).foregroundColor(.orange)
             if autoOn, let nextAuto {
                 Text("下一轮：\(format(nextAuto))")
