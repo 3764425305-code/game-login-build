@@ -6538,9 +6538,9 @@ enum ProfileScreenshotRecognizer {
         var batch: [BatchItem] = []
     }
 
-    static func recognize(data: Data) async -> Result {
+    static func recognize(data: Data, platform: String = "微信") async -> Result {
         await Task.detached(priority: .userInitiated) {
-            recognizeSync(data: data)
+            recognizeSync(data: data, platform: platform)
         }.value
     }
 
@@ -6563,7 +6563,7 @@ enum ProfileScreenshotRecognizer {
         return score
     }
 
-    private static func recognizeSync(data: Data) -> Result {
+    private static func recognizeSync(data: Data, platform: String) -> Result {
         guard let raw = UIImage(data: data),
               let image = normalized(raw),
               let cg = image.cgImage else { return Result() }
@@ -6579,6 +6579,14 @@ enum ProfileScreenshotRecognizer {
         let handler = VNImageRequestHandler(cgImage: cg, options: [:])
         try? handler.perform([textRequest])
         let observations = textRequest.results ?? []
+
+        // QQ 只认账号管理页：昵称+纯数字QQ号成对才算账号，
+        // 界面词（账号与安全/编辑/账号管理等）和单独数字行都不进候选
+        if platform == "QQ" {
+            let qqBatch = recognizeQQAccounts(
+                lines: batchLines(from: observations), cg: cg)
+            return Result(name: nil, avatar: nil, batch: qqBatch)
+        }
 
         // 先判批量版式（群网格 / 通讯录列表 / 切换账号页），命中就不跑人脸/矩形检测，省时间
         let batch = recognizeBatch(from: observations, cg: cg)
@@ -6865,6 +6873,138 @@ enum ProfileScreenshotRecognizer {
         return items.count >= 2 ? items : []
     }
 
+    // QQ 账号管理页：每行左边圆形头像，右边上面昵称、下面纯数字 QQ 号。
+    // 只认「昵称行 + 紧跟下方同列纯数字行」成对的行；界面词、单独数字行、
+    // 没有昵称配对的数字都不算账号（旧逻辑走微信通讯录列表，认出 26 个，
+    // 把账号与安全/编辑/账号管理都当账号，头像还裁成黑块）。
+    private static func recognizeQQAccounts(lines: [TextLine],
+                                            cg: CGImage) -> [BatchItem] {
+        let width = CGFloat(cg.width), height = CGFloat(cg.height)
+        let bannedExact: Set<String> = [
+            "账号与安全", "编辑", "账号管理", "添加或注册账号", "账号关联",
+            "关联QQ号", "关联qq号", "QID", "手机号", "账号", "安全", "设置",
+            "消息", "联系人", "动态", "好友", "群聊", "频道", "搜索",
+            "当前账号", "切换账号", "退出登录", "添加账号", "注册账号"
+        ]
+        func isQQNumber(_ text: String) -> Bool {
+            let digits = text.replacingOccurrences(of: " ", with: "")
+            return (5...12).contains(digits.count)
+                && digits.allSatisfy { $0.isNumber && $0.isASCII }
+        }
+        func isNickname(_ text: String) -> Bool {
+            !bannedExact.contains(text)
+                && !isQQNumber(text)
+                && !text.contains("账号与安全")
+                && !text.contains("账号管理")
+                && !text.contains("添加或注册")
+        }
+
+        let sorted = lines.sorted { $0.box.midY > $1.box.midY }
+        // 每对：昵称行、QQ 号、头像中心 y（昵称与 QQ 号两行中间）
+        var pairs: [(name: TextLine, number: String, centerY: CGFloat)] = []
+        var usedNickname = Set<Int>()
+
+        for (index, line) in sorted.enumerated() {
+            // OCR 把昵称和 QQ 号并成一行：「扬洋 3023004776」
+            if let match = line.text.range(
+                of: #"^(.+?)\s+(\d{5,12})$"#, options: .regularExpression) {
+                let whole = String(line.text[match])
+                let parts = whole.split(separator: " ")
+                if parts.count >= 2 {
+                    let nickname = parts.dropLast().joined(separator: " ")
+                    let number = String(parts.last!)
+                    if isNickname(nickname), line.box.minX < 0.55 {
+                        pairs.append((TextLine(text: nickname, box: line.box),
+                                      number,
+                                      (1 - line.box.midY) * height))
+                        continue
+                    }
+                }
+            }
+            guard isQQNumber(line.text), line.box.minX < 0.55 else { continue }
+            let number = line.text.replacingOccurrences(of: " ", with: "")
+            // 昵称是 QQ 号正上方同列最近的一行
+            var best: (index: Int, line: TextLine)?
+            for (j, candidate) in sorted.enumerated() where j != index {
+                let gap = candidate.box.midY - line.box.midY
+                guard gap > 0.008, gap < 0.04,
+                      abs(candidate.box.minX - line.box.minX) < 0.06,
+                      candidate.box.minX < 0.55,
+                      isNickname(candidate.text),
+                      !usedNickname.contains(j)
+                else { continue }
+                if best == nil
+                    || candidate.box.midY < best!.line.box.midY {
+                    best = (j, candidate)
+                }
+            }
+            guard let nickname = best else { continue }
+            usedNickname.insert(nickname.index)
+            let centerY = (1 - (nickname.line.box.midY + line.box.midY) / 2)
+                * height
+            pairs.append((nickname.line, number, centerY))
+        }
+        guard !pairs.isEmpty else { return [] }
+        pairs.sort { $0.centerY < $1.centerY }
+
+        // 头像边长按行距推：QQ 列表头像约占行高六成；
+        // 只有一对时按屏宽估。头像右边缘贴昵称左边，留一点间隔，
+        // 不再用固定坐标裁（昵称列位置不同就裁到背景黑块）
+        var spacings: [CGFloat] = []
+        for i in 1..<pairs.count {
+            spacings.append(pairs[i].centerY - pairs[i - 1].centerY)
+        }
+        let rowSpacing = median(spacings.filter { $0 > 0 })
+        let side = min(max((rowSpacing ?? width * 0.17) * 0.62,
+                           width * 0.07), width * 0.16)
+
+        var seenNumbers: Set<String> = []
+        var items: [BatchItem] = []
+        for pair in pairs {
+            guard seenNumbers.insert(pair.number).inserted else { continue }
+            let avatarRight = pair.name.box.minX * width - width * 0.025
+            var avatar: UIImage?
+            // 昵称太靠左、左边放不下头像就不裁，用默认头像
+            if avatarRight - side >= width * 0.01 {
+                let rect = CGRect(x: avatarRight - side,
+                                  y: pair.centerY - side / 2,
+                                  width: side, height: side)
+                if let cropped = crop(cg, rect: rect),
+                   !isBlankCrop(cropped) {
+                    avatar = cropped
+                }
+            }
+            items.append(BatchItem(name: pair.name.text, avatar: avatar))
+        }
+        return items
+    }
+
+    // 裁到纯色背景（黑块）不算头像：缩到 16×16 看亮度有没有变化，
+    // 几乎没变化就是背景，返回 true 让上层用默认头像
+    private static func isBlankCrop(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage else { return true }
+        let size = 16
+        var pixels = [UInt8](repeating: 0, count: size * size * 4)
+        guard let context = CGContext(
+            data: &pixels, width: size, height: size,
+            bitsPerComponent: 8, bytesPerRow: size * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: size, height: size))
+        var luminances: [Double] = []
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            luminances.append((Double(pixels[i]) * 0.299
+                               + Double(pixels[i + 1]) * 0.587
+                               + Double(pixels[i + 2]) * 0.114) / 255)
+        }
+        guard !luminances.isEmpty else { return true }
+        let mean = luminances.reduce(0, +) / Double(luminances.count)
+        let variance = luminances.reduce(0) { $0 + ($1 - mean) * ($1 - mean) }
+            / Double(luminances.count)
+        return variance.squareRoot() < 0.015
+    }
+
     // 微信切换账号页：每张卡片左边头像，右边上面名字（大字）、下面微信号（小字）。
     // 按「大字行 + 紧跟下方同列小字行」配对，只留名字，微信号整行丢掉；
     // 实测 1290 宽截图：名字左约 300、头像左约 120、头像边长约 145。
@@ -7060,6 +7200,10 @@ struct AddAccountView: View {
         let selected = platform == title
         return Button {
             Haptics.tap()
+            if platform != title {
+                batchCandidates = []
+                recognizeMessage = nil
+            }
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 platform = title
             }
@@ -7125,13 +7269,15 @@ struct AddAccountView: View {
                         .foregroundColor(Tokens.primary(dark: colorScheme == .dark))
                     }
                     .disabled(recognizing)
-                    .accessibilityLabel("上传微信截图，识别微信名和头像")
+                    .accessibilityLabel("上传\(platform)截图，识别\(platform)名和头像")
                     if let recognizeMessage {
                         Text(recognizeMessage)
                             .font(.caption).foregroundColor(.secondary)
                     }
                 } footer: {
-                    Text("资料页截图识别一个；群聊天信息、通讯录、切换账号截图一张识别多个，勾选后批量添加。")
+                    Text(platform == "QQ"
+                        ? "截 QQ 账号管理页（昵称下面带 QQ 号那页），一张识别多个，勾选后批量添加。"
+                        : "资料页截图识别一个；群聊天信息、通讯录、切换账号截图一张识别多个，勾选后批量添加。")
                 }
                 if !batchCandidates.isEmpty {
                     Section {
@@ -7180,7 +7326,7 @@ struct AddAccountView: View {
                         }
                     } header: {
                         HStack {
-                            Text("识别到 \(batchCandidates.count) 个微信号")
+                            Text("识别到 \(batchCandidates.count) 个\(platform)号")
                             Spacer()
                             Button("全选") {
                                 Haptics.tap()
@@ -7282,7 +7428,11 @@ struct AddAccountView: View {
                         return
                     }
                     // OCR 在后台跑，界面不卡
-                    let result = await ProfileScreenshotRecognizer.recognize(data: data)
+                    let result = await ProfileScreenshotRecognizer.recognize(data: data, platform: platform)
+                    if platform == "QQ", result.batch.isEmpty {
+                        recognizeMessage = "没认到 QQ 号，请截 QQ 账号管理页（昵称下面带 QQ 号那页）"
+                        return
+                    }
                     // QQ 只认账号管理页：其他页面截图直接报错
                     let junkNames: Set<String> = ["联系人", "分组", "好友", "群聊", "频道",
                         "机器人", "设备", "群聊成员", "默认排序", "搜索", "特别关心",
@@ -7292,7 +7442,7 @@ struct AddAccountView: View {
                         return
                     }
                     // 群网格 / 通讯录列表：进预览勾选，已有同名默认不选
-                    if result.batch.count >= 2 {
+                    if result.batch.count >= 2 || (platform == "QQ" && !result.batch.isEmpty) {
                         // 已存在模糊匹配：OCR 常把 0/O、1/l/I 看混，名字尾巴带省略号/符号/表情也对不上
                         func accountKey(_ name: String) -> String {
                             var s = name.lowercased()
