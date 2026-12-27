@@ -917,6 +917,8 @@ struct BackupPayload: Codable {
     var gameBillRecords: [GameBillRecord]?
     var gameBillBindings: [GameBillBinding]?
     var gameBillCredentials: [String: GameBillCredential]?
+    // 待到账游戏名单（appName）：可选，旧备份没有时照常导入
+    var gameBillPendingApps: [String]?
     var gameCount: Int { accounts.reduce(0) { $0 + $1.games.count } }
     var ckCount: Int { cks?.count ?? 0 }
     var creditCKCount: Int { creditCKs?.count ?? 0 }
@@ -1073,6 +1075,24 @@ final class AppStore: ObservableObject {
     // 游戏账单绑定与记录（钥匙在钥匙串，loadGameBill 启动时读本机）
     @Published var gameBillBindings: [GameBillBinding] = []
     @Published var gameBillRecords: [GameBillRecord] = []
+    // 待到账游戏名单（没上线领不到现金的游戏）：长按记录标一次，
+    // 该游戏现金不计已到账汇总，单独算待到账。存本机，备份带上
+    @Published var gameBillPendingApps: [String] =
+        UserDefaults.standard.stringArray(
+            forKey: "wechatGame.gameBillPendingApps.v1") ?? [] {
+        didSet {
+            UserDefaults.standard.set(
+                gameBillPendingApps,
+                forKey: "wechatGame.gameBillPendingApps.v1")
+        }
+    }
+    func toggleGameBillPending(appName: String) {
+        if gameBillPendingApps.contains(appName) {
+            gameBillPendingApps.removeAll { $0 == appName }
+        } else {
+            gameBillPendingApps.append(appName)
+        }
+    }
     // 保存的区服名单（所有游戏共用）：填区服保存时自动进名单，胶囊点选，
     // 长按删。存本机 UserDefaults，备份导出导入带上
     @Published var savedZones: [String] =
@@ -1835,7 +1855,8 @@ final class AppStore: ObservableObject {
                                     savedZones: savedZones.isEmpty ? nil : savedZones,
                                     gameBillRecords: gameBillRecords.isEmpty ? nil : gameBillRecords,
                                     gameBillBindings: gameBillBindings.isEmpty ? nil : gameBillBindings,
-                                    gameBillCredentials: billCredentials.isEmpty ? nil : billCredentials)
+                                    gameBillCredentials: billCredentials.isEmpty ? nil : billCredentials,
+                                    gameBillPendingApps: gameBillPendingApps.isEmpty ? nil : gameBillPendingApps)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -1949,6 +1970,18 @@ final class AppStore: ObservableObject {
             }
             if payload.gameBillCredentials?.isEmpty == true {
                 payload.gameBillCredentials = nil
+            }
+        }
+        if let pendingApps = payload.gameBillPendingApps {
+            var seen = Set<String>()
+            payload.gameBillPendingApps = pendingApps.compactMap { raw in
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, name.count <= 128,
+                      seen.insert(name).inserted else { return nil }
+                return name
+            }.prefix(200).map { $0 }
+            if payload.gameBillPendingApps?.isEmpty == true {
+                payload.gameBillPendingApps = nil
             }
         }
         // 头像坏/超限只丢那张，账号游戏照常恢复（恢复时缺头像自动置空）
@@ -2082,6 +2115,7 @@ final class AppStore: ObservableObject {
         // 游戏账单跟备份走（旧备份没有就清空，跟 CK 口径一致）
         gameBillBindings = restoredBillBindings
         gameBillRecords = (payload.gameBillRecords ?? []).sorted { $0.ctime > $1.ctime }
+        gameBillPendingApps = payload.gameBillPendingApps ?? []
         saveGameBill()
         for account in oldAccounts {
             if let fileName = account.avatarFileName {
@@ -4537,12 +4571,7 @@ struct ContentView: View {
         }
     }
 }
-.alert("换头像", isPresented: Binding(get: { avatarMessage != nil },
-                                      set: { if !$0 { avatarMessage = nil } })) {
-    Button("好", role: .cancel) { avatarMessage = nil }
-} message: {
-    Text(avatarMessage ?? "")
-}
+.messageAlert("换头像", message: $avatarMessage)
 .sheet(isPresented: $showOneTapRecord) { OneTapRecordView() }
 .sheet(item: $tagTargetAccount) { account in
     EditCustomTagView(account: account)
@@ -4568,12 +4597,7 @@ struct ContentView: View {
 } message: {
     Text("先添加账号，再用一键记录、一键添加游戏和一键同步。")
 }
-.alert("一键同步", isPresented: Binding(get: { syncMessage != nil },
-                                      set: { if !$0 { syncMessage = nil } })) {
-    Button("好", role: .cancel) { syncMessage = nil }
-} message: {
-    Text(syncMessage ?? "")
-}
+.messageAlert("一键同步", message: $syncMessage)
 .alert(deleteAccountTitle, item: $toDelete) { account in
     Button("取消", role: .cancel) {}
     Button("确认删除", role: .destructive) {
@@ -5227,7 +5251,7 @@ struct BackupView: View {
                 Button("取消", role: .cancel) {}
                 Button("继续导出") { exportBackup() }
             } message: {
-                Text("这次备份包含 \(store.ckAccountIDs.count) 个号的接口、\(store.creditAccountIDs.count) 个号的信用分链接 和 \(store.qqCreditAccountIDs.count) 个号的QQ登录，谁拿到这个文件谁就能用。只存自己手机/文件里，别发给别人。")
+                Text(exportCKMessage)
             }
             .sheet(item: $exportFile, onDismiss: {
                 if let warning = exportWarning {
@@ -5248,14 +5272,36 @@ struct BackupView: View {
                 Button("取消", role: .cancel) {}
                 Button("确认覆盖", role: .destructive) { restore(item.payload) }
             } message: { item in
-                Text("备份里有 \(item.payload.accounts.count) 个账号、\(item.payload.gameCount) 个游戏记录，会覆盖现在的 \(store.accounts.count) 个账号。\(item.payload.ckCount > 0 ? "其中 \(item.payload.ckCount) 个号的接口会一并恢复。" : "这份备份没有接口，导入后每个号重新填。")\(item.payload.creditCKCount > 0 ? "\(item.payload.creditCKCount) 个号的信用分链接会一并恢复。" : "")\(item.payload.qqCreditCKCount > 0 ? "\(item.payload.qqCreditCKCount) 个号的QQ登录会一并恢复。" : "")")
+                Text(restoreMessage(item))
             }
-            .alert("备份", isPresented: Binding(get: { message != nil },
-                                                set: { if !$0 { message = nil } })) {
-                Button("好", role: .cancel) { message = nil }
-            } message: {
-                Text(message ?? "")
-            }
+            .messageAlert("备份", message: $message)
+    }
+
+    // 备份提示文案预计算，不在 body 里拼长插值（防 type-check 超时）
+    private var exportCKMessage: String {
+        "这次备份包含 \(store.ckAccountIDs.count) 个号的接口、"
+            + "\(store.creditAccountIDs.count) 个号的信用分链接 和 "
+            + "\(store.qqCreditAccountIDs.count) 个号的QQ登录，"
+            + "谁拿到这个文件谁就能用。只存自己手机/文件里，别发给别人。"
+    }
+    private func restoreMessage(_ item: PendingBackup) -> String {
+        let payload = item.payload
+        var parts: [String] = []
+        parts.append("备份里有 \(payload.accounts.count) 个账号、"
+                     + "\(payload.gameCount) 个游戏记录，会覆盖现在的 "
+                     + "\(store.accounts.count) 个账号。")
+        if payload.ckCount > 0 {
+            parts.append("其中 \(payload.ckCount) 个号的接口会一并恢复。")
+        } else {
+            parts.append("这份备份没有接口，导入后每个号重新填。")
+        }
+        if payload.creditCKCount > 0 {
+            parts.append("\(payload.creditCKCount) 个号的信用分链接会一并恢复。")
+        }
+        if payload.qqCreditCKCount > 0 {
+            parts.append("\(payload.qqCreditCKCount) 个号的QQ登录会一并恢复。")
+        }
+        return parts.joined()
     }
 
     private func exportBackup() {
@@ -6368,18 +6414,8 @@ struct AccountDetailView: View {
                         }
                     }
                 }
-                .alert("信用分", isPresented: Binding(get: { creditMessage != nil },
-                                                      set: { if !$0 { creditMessage = nil } })) {
-                    Button("好", role: .cancel) { creditMessage = nil }
-                } message: {
-                    Text(creditMessage ?? "")
-                }
-                .alert("接口同步", isPresented: Binding(get: { syncMessage != nil },
-                                                      set: { if !$0 { syncMessage = nil } })) {
-                    Button("好", role: .cancel) { syncMessage = nil }
-                } message: {
-                    Text(syncMessage ?? "")
-                }
+                .messageAlert("信用分", message: $creditMessage)
+                .messageAlert("接口同步", message: $syncMessage)
                 // 挂 background 空视图，免得和上面两个 alert 冲突只弹一个
                 .background {
                     EmptyView()
@@ -6653,7 +6689,7 @@ struct AccountDetailView: View {
             }
             }
             if let updated = account.creditUpdatedAt {
-                Text("信用分更新于 \(updated, format: .dateTime.month().day().hour().minute())\(account.creditPlatform.map { "（\($0)）" } ?? "")")
+                Text(creditUpdatedLine(updated: updated, platform: account.creditPlatform))
                     .font(.caption)
                     .foregroundColor(.primary)
             }
@@ -8564,12 +8600,7 @@ struct OneTapAddGameView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
             }
-            .alert("添加完成", isPresented: Binding(get: { resultText != nil },
-                                                  set: { if !$0 { resultText = nil } })) {
-                Button("好") { resultText = nil; dismiss() }
-            } message: {
-                Text(resultText ?? "")
-            }
+            .messageAlert("添加完成", message: $resultText, onOK: { dismiss() })
             .onAppear {
                 // 默认全选微信号，没要的取消勾选即可
                 selectedAccounts = Set(store.accounts.map(\.id))
@@ -12477,17 +12508,22 @@ struct GameBillView: View {
     @State private var totalFen = 0
     @State private var todayFen = 0
     @State private var monthFen = 0
+    @State private var pendingFen = 0
     @State private var groups: [(day: String, title: String, fen: Int,
                                  records: [GameBillRecord])] = []
 
     private func refresh() {
         let cal = Calendar.current
         let now = Date()
-        var total = 0, today = 0, month = 0
+        var total = 0, today = 0, month = 0, pending = 0
+        let pendingApps = Set(store.gameBillPendingApps)
         var byDay: [String: (title: String, fen: Int, records: [GameBillRecord])] = [:]
         var order: [String] = []
         for record in store.gameBillRecords {
-            let fen = record.amountFen ?? 0
+            // 待到账游戏的现金不计已到账，单独汇总
+            let isPending = pendingApps.contains(record.appName)
+            let fen = isPending ? 0 : (record.amountFen ?? 0)
+            if isPending { pending += record.amountFen ?? 0 }
             total += fen
             if cal.isDate(record.date, inSameDayAs: now) { today += fen }
             if cal.isDate(record.date, equalTo: now, toGranularity: .month) {
@@ -12503,6 +12539,7 @@ struct GameBillView: View {
             byDay[day]?.records.append(record)
         }
         totalFen = total; todayFen = today; monthFen = month
+        pendingFen = pending
         groups = order.sorted(by: >).map {
             (day: $0, title: byDay[$0]?.title ?? $0,
              fen: byDay[$0]?.fen ?? 0, records: byDay[$0]?.records ?? [])
@@ -12617,9 +12654,19 @@ struct GameBillView: View {
                     ForEach(group.records) { record in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(record.appName)
-                                    .font(.body.weight(.semibold))
-                                    .lineLimit(1)
+                                HStack(spacing: 6) {
+                                    Text(record.appName)
+                                        .font(.body.weight(.semibold))
+                                        .lineLimit(1)
+                                    if store.gameBillPendingApps.contains(record.appName) {
+                                        Text("待到账")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(Color.orange, in: Capsule())
+                                    }
+                                }
                                 Text("\(record.accountName) · \(record.prizeName) · \(Self.clockText(record.date))")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
@@ -12629,11 +12676,30 @@ struct GameBillView: View {
                             if let fen = record.amountFen {
                                 Text("+\(GameBillParser.moneyText(fen))")
                                     .font(.body.weight(.bold))
-                                    .foregroundColor(Color(red: 0.13, green: 0.72, blue: 0.35))
+                                    .foregroundColor(store.gameBillPendingApps.contains(record.appName)
+                                                     ? Color.orange
+                                                     : Color(red: 0.13, green: 0.72, blue: 0.35))
                             }
                         }
                         .padding(.vertical, 3)
                         .listRowBackground(Tokens.cardBackground(dark: colorScheme == .dark))
+                        .contextMenu {
+                            if store.gameBillPendingApps.contains(record.appName) {
+                                Button {
+                                    Haptics.tap()
+                                    store.toggleGameBillPending(appName: record.appName)
+                                } label: {
+                                    Label("改回已到账", systemImage: "checkmark.circle")
+                                }
+                            } else {
+                                Button {
+                                    Haptics.tap()
+                                    store.toggleGameBillPending(appName: record.appName)
+                                } label: {
+                                    Label("这个游戏标为待到账", systemImage: "clock")
+                                }
+                            }
+                        }
                     }
                 } header: {
                     HStack {
@@ -12654,6 +12720,7 @@ struct GameBillView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { refresh() }
         .onChange(of: store.gameBillRecords) { _ in refresh() }
+        .onChange(of: store.gameBillPendingApps) { _ in refresh() }
         .sheet(isPresented: $showAdd) { AddGameBillBindingView() }
         .alert("删除这个接口？", isPresented: Binding(
             get: { toDelete != nil },
@@ -12685,6 +12752,11 @@ struct GameBillView: View {
             }
             .font(.footnote.weight(.semibold))
             .foregroundColor(.white.opacity(0.9))
+            if pendingFen > 0 {
+                Text("待到账 ¥\(GameBillParser.moneyText(pendingFen))（长按记录可改）")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.9))
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(20)
@@ -12832,4 +12904,31 @@ struct AddGameBillBindingView: View {
             errorText = error.localizedDescription
         }
     }
+}
+
+// 提示弹窗统一走这里：大视图 body 里不再内联 Binding+Text(?? "")，
+// 免得 Swift 编译器在巨型表达式上 type-check 超时（200 版构建失败教训）
+extension View {
+    func messageAlert(_ title: String, message: Binding<String?>,
+                      onOK: (() -> Void)? = nil) -> some View {
+        alert(title, isPresented: Binding(
+            get: { message.wrappedValue != nil },
+            set: { if !$0 { message.wrappedValue = nil } })) {
+            Button("好", role: .cancel) {
+                message.wrappedValue = nil
+                onOK?()
+            }
+        } message: {
+            Text(message.wrappedValue ?? "")
+        }
+    }
+}
+
+func creditUpdatedLine(updated: Date, platform: String?) -> String {
+    let c = Calendar.current.dateComponents([.month, .day, .hour, .minute],
+                                            from: updated)
+    let clock = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    var line = "信用分更新于 \(c.month ?? 0)月\(c.day ?? 0)日 \(clock)"
+    if let platform { line += "（\(platform)）" }
+    return line
 }
