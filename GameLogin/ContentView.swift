@@ -4037,11 +4037,18 @@ struct NavigationBarBackgroundFix: UIViewRepresentable {
                 || coordinator.appliedNavBar !== navBar else { return }
         coordinator.appliedDark = dark
         coordinator.appliedNavBar = navBar
-        let appearance = UINavigationBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = dark
+        let targetColor: UIColor = dark
             ? .black
             : UIColor(red: 0.961, green: 0.961, blue: 0.969, alpha: 1) // #F5F5F7
+        // 首页已设过同色外观时新页不再重设：转场中改导航栏外观会
+        // 触发整栏重绘，推入动画显得卡（游戏账单页进页卡查到这处）
+        if navBar.standardAppearance.backgroundColor == targetColor,
+           navBar.scrollEdgeAppearance?.backgroundColor == targetColor {
+            return
+        }
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithOpaqueBackground()
+        appearance.backgroundColor = targetColor
         appearance.shadowColor = .clear
         appearance.shadowImage = UIImage()
         navBar.standardAppearance = appearance
@@ -4491,28 +4498,20 @@ struct ContentView: View {
       // （不然切到最近/我的，首页那份也会跟着变）
       if showBell {
           ToolbarItem(placement: .navigationBarLeading) {
+              // 游戏账单入口跟右上角铃铛同款：圆形玻璃按钮只放¥图标，
+              // 大小样式和铃铛一致（36x36、body semibold、按压0.88），
+              // 圆形玻璃底由系统工具栏给，不要文字不要自绘胶囊
               Button {
                   Haptics.tap()
                   showGameBill = true
               } label: {
-                  HStack(spacing: 4) {
-                      Image(systemName: "yensign.circle.fill")
-                          .font(.footnote.weight(.semibold))
-                          .foregroundColor(.primary)
-                      Text("游戏账单")
-                          .font(.footnote.weight(.semibold))
-                          .foregroundColor(.primary)
-                          .lineLimit(1)
-                  }
-                  .fixedSize(horizontal: true, vertical: false)
-                  .padding(.horizontal, 10)
-                  .frame(height: 32)
-                  .background(Tokens.cardBackground(dark: colorScheme == .dark),
-                              in: Capsule())
-                  .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 1))
-                  .shadow(color: Color.black.opacity(0.06), radius: 6, y: 2)
+                  Image(systemName: "yensign")
+                      .font(.body.weight(.semibold))
+                      .foregroundColor(.primary)
+                      .frame(width: 36, height: 36)
+                      .contentShape(Rectangle())
               }
-              .buttonStyle(PressSpringButtonStyle(scale: 0.94))
+              .buttonStyle(PressSpringButtonStyle(scale: 0.88))
               .accessibilityLabel("游戏账单")
           }
           ToolbarItem(placement: .navigationBarTrailing) {
@@ -12849,9 +12848,10 @@ struct GameBillView: View {
         // 导航栏底色与页面同色不透明，转场时首页左上角按钮不透出来变淡
         .background(NavigationBarBackgroundFix(dark: colorScheme == .dark))
         .task {
-            // 等推入转场走完再算汇总分组，进页不卡；记录变化仍即时刷新
-            try? await Task.sleep(nanoseconds: 350_000_000)
-            if !Task.isCancelled { refresh() }
+            // 进页立刻算好汇总分组：以前等350ms再刷新，转场后列表
+            // 二次排版跳一下显得卡；refresh只遍历记录预计算行文字，
+            // 不读盘不解码，进页算一次不卡转场
+            refresh()
         }
         .onChange(of: store.gameBillRecords) { _ in refresh() }
         .onChange(of: store.gameBillPendingApps) { _ in refresh() }
@@ -12899,8 +12899,8 @@ struct GameBillView: View {
                                     Color(red: 1, green: 0.58, blue: 0.10)],
                            startPoint: .topLeading, endPoint: .bottomTrailing),
             in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .shadow(color: Color(red: 1, green: 0.45, blue: 0.45).opacity(0.35),
-                radius: 14, y: 6)
+        .shadow(color: Color(red: 1, green: 0.45, blue: 0.45).opacity(0.18),
+                radius: 6, y: 3)
     }
 
     private func sync() {
