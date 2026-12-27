@@ -3173,13 +3173,13 @@ struct BottomCapsuleBarView: View {
         return (raw * 20).rounded() / 20
     }
 
-    // 首页/最近/加号/钱包/我的五格，加号在中间：点它弹菜单不切页，
+    // 首页/最近/加号/账单/我的五格，加号在中间：点它弹菜单不切页，
     // 选中胶囊落它上面松手会弹回原页签（selectedTab 不变）
     private let tabs: [(BottomTab, String, String)] = [
         (.home, "首页", "house.fill"),
         (.recent, "最近", "clock.fill"),
         (.add, "添加菜单", "plus"),
-        (.wallet, "钱包", "wallet.pass.fill"),
+        (.wallet, "账单", "wallet.pass.fill"),
         (.my, "我的", "person.fill"),
     ]
 
@@ -3407,7 +3407,7 @@ struct BottomCapsuleBarView: View {
                 .animation(.spring(response: 0.28, dampingFraction: 0.50), value: pressed)
                 .animation(.spring(response: 0.30, dampingFraction: 0.78), value: lensScale)
             }
-            if tab != .add && tab != .wallet {
+            if tab != .add {
                 Text(title).font(.subheadline).fontWeight(.semibold)
             }
         }
@@ -4183,7 +4183,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
     }
 
-    // 原生导航：首页/最近/加号/钱包/我的五格，加号在中间（系统 Tab 格子，
+    // 原生导航：首页/最近/加号/账单/我的五格，加号在中间（系统 Tab 格子，
     // 不自绘整条导航），透镜拖动、点按回弹全是系统效果。
     // 点加号拦截不切页，弹添加菜单四项：添加账号/记录/添加游戏/同步。
     // 键盘弹起时 pageModifiers 里 toolbar(.hidden, for: .tabBar) 收起整栏。
@@ -4214,7 +4214,7 @@ struct ContentView: View {
                     Color.clear
                 }
 
-                // 钱包页签用自绘黑灰钱包图标（灰卡+黑身+白扣，用户定版），
+                // 账单页签用自绘黑灰钱包图标，图标下面显示「账单」（灰卡+黑身+白扣，用户定版），
                 // 点进游戏账单页；左上角不再放钱包入口
                 Tab(value: BottomTab.wallet) {
                     NavigationStack {
@@ -4222,7 +4222,7 @@ struct ContentView: View {
                     }
                 } label: {
                     Label {
-                        Text(" ")
+                        Text("账单")
                     } icon: {
                         WalletBillIcon()
                     }
