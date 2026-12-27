@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
-// QQ信用分接口测试（独立测试版，不读正版游戏记录数据）
-// 扫码一次存钥匙，A/B/C 三个接口各自直测、互不兜底，
-// 隔几小时回来不重扫再点，看哪个接口活得久。
+// QQ/微信信用分接口测试（独立测试版，不读正版游戏记录数据）
+// 扫码一次存钥匙，各接口分开直测、互不兜底；
+// 自动测每5分钟顺序测一遍，记录每个接口活多久。
 
 enum CreditError: LocalizedError {
     case badText
@@ -18,13 +19,12 @@ enum CreditError: LocalizedError {
     }
 }
 
-// MARK: - 钥匙串（只存测试版自己的）
+// MARK: - 钥匙串（只存测试版自己的，QQ/微信分开）
 enum TestKeyStore {
     private static let service = "com.kiko.gamelogin.creditapitest"
-    private static let account = "qq-cookie"
 
-    static func save(_ cookie: String) {
-        delete()
+    static func save(_ cookie: String, account: String) {
+        delete(account: account)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -36,7 +36,7 @@ enum TestKeyStore {
         SecItemAdd(query as CFDictionary, nil)
     }
 
-    static func load() -> String? {
+    static func load(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -51,7 +51,7 @@ enum TestKeyStore {
         return String(data: data, encoding: .utf8)
     }
 
-    static func delete() {
+    static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -123,11 +123,15 @@ enum CreditParser {
     }
 }
 
-// MARK: - 三个接口各自直测（不兜底、不连带）
+// MARK: - 各接口直测（不兜底、不连带）
 enum QQCreditFetcher {
     static let userAgent =
         "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 "
         + "(KHTML, like Gecko) Chrome/116.1.3702.40 Safari/537.36"
+    static let wxUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+        + "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
+        + "MicroMessenger/8.0.75 NetType/WIFI Language/zh_CN"
 
     static func gtk(cookie: String) -> Int? {
         let pairs = QQCreditWebSession.parseCookie(cookie)
@@ -140,7 +144,6 @@ enum QQCreditFetcher {
         return hash
     }
 
-    // A/B 与正版 queryGamesafe 同款 Cookie 头：只带 gamesafe/qq.com 相关名
     private static func gamesafeHeader(cookie: String) -> String {
         let pairs = QQCreditWebSession.parseCookie(cookie)
         let keep = ["uin", "p_uin", "skey", "p_skey", "pt4_token",
@@ -154,15 +157,15 @@ enum QQCreditFetcher {
         var text: String
     }
 
-    // 单接口直测：只发这一个请求，结果原样报 HTTP/err 码
     private static func direct(urlString: String, cookieHeader: String,
-                               referer: String) async -> Outcome {
+                               referer: String,
+                               ua: String = userAgent) async -> Outcome {
         guard let url = URL(string: urlString) else {
             return Outcome(ok: false, text: "地址错")
         }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(ua, forHTTPHeaderField: "User-Agent")
         request.setValue(referer, forHTTPHeaderField: "Referer")
         request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
         do {
@@ -199,6 +202,7 @@ enum QQCreditFetcher {
         }
     }
 
+    // QQ A/B/C
     static func testA(cookie: String) async -> Outcome {
         guard let gtk = gtk(cookie: cookie) else {
             return Outcome(ok: false, text: "失败 钥匙里没有 p_skey/skey")
@@ -229,7 +233,6 @@ enum QQCreditFetcher {
                             referer: "https://gamecredit.qq.com/")
     }
 
-    // 诊断：换新会话后再测 C（与直测分开，不覆盖原钥匙）
     static func testCRefreshed(cookie: String) async -> Outcome {
         let web = QQCreditWebSession(seedCookie: cookie)
         defer { web.cancel() }
@@ -239,50 +242,107 @@ enum QQCreditFetcher {
             return Outcome(ok: false,
                            text: "换新会话失败 \(error.localizedDescription)")
         }
-        let fresh = web.cookieString()
-        let outcome = await testC(cookie: fresh)
+        let outcome = await testC(cookie: web.cookieString())
         return Outcome(ok: outcome.ok,
                        text: "换新会话后测C：" + outcome.text)
     }
+
+    // 微信：代码里实际用的查分接口就这一个真名
+    // credit.gamesafe.qq.com/cgi-bin/wx/query_common_credit
+    static func testWX1(cookie: String) async -> Outcome {
+        await direct(
+            urlString: "https://credit.gamesafe.qq.com"
+                + "/cgi-bin/wx/query_common_credit",
+            cookieHeader: cookie,
+            referer: "https://credit.gamesafe.qq.com/",
+            ua: wxUserAgent)
+    }
+
+    // 微信扫码后正版实际走的查分路：同一把钥匙调 C 接口
+    static func testWX2(cookie: String) async -> Outcome {
+        let outcome = await testC(cookie: cookie)
+        return Outcome(ok: outcome.ok,
+                       text: "正版扫码后走的C接口：" + outcome.text)
+    }
 }
 
-// MARK: - 界面
-struct TestResult: Codable {
+// MARK: - 记录（持久化，不含 Cookie 值）
+struct HistoryEntry: Codable, Identifiable {
+    var id = UUID()
+    var platform: String   // QQ / WX
+    var iface: String      // A B C D WX1 WX2
     var time: Date
     var ok: Bool
     var text: String
+    var auto: Bool
+}
+
+struct IfaceDef: Identifiable {
+    var id: String
+    var title: String
+    var detail: String
+    var autoTest: Bool   // 诊断 D 不进自动测
 }
 
 struct ContentView: View {
-    @State private var cookie: String?
-    @State private var scanTime: Date?
-    @State private var results: [String: TestResult] = [:]
+    @State private var platform = "QQ"
+    @State private var cookies: [String: String] = [:]
+    @State private var scanTimes: [String: Date] = [:]
+    @State private var history: [HistoryEntry] = []
     @State private var running: String?
+    @State private var autoOn = false
+    @State private var nextAuto: Date?
     @State private var status = ""
     @State private var now = Date()
 
-    private let timer = Timer.publish(every: 30, on: .main,
+    private let timer = Timer.publish(every: 15, on: .main,
                                       in: .common).autoconnect()
+
+    private var ifaces: [IfaceDef] {
+        if platform == "QQ" {
+            return [
+                IfaceDef(id: "A", title: "A 接口",
+                         detail: "gamesafe.qq.com\nquery_common_credit",
+                         autoTest: true),
+                IfaceDef(id: "B", title: "B 接口",
+                         detail: "credit.gamesafe.qq.com\nquery_game_credit",
+                         autoTest: true),
+                IfaceDef(id: "C", title: "C 接口",
+                         detail: "gamecredit.qq.com\nquery_common_credit",
+                         autoTest: true),
+                IfaceDef(id: "D", title: "诊断（不是直测）",
+                         detail: "换新会话后再测C", autoTest: false)
+            ]
+        }
+        return [
+            IfaceDef(id: "WX1", title: "微信接口1",
+                     detail: "credit.gamesafe.qq.com\ncgi-bin/wx/query_common_credit",
+                     autoTest: true),
+            IfaceDef(id: "WX2", title: "微信接口2",
+                     detail: "正版微信扫码后实际走的\n"
+                         + "gamecredit.qq.com C接口",
+                     autoTest: true)
+        ]
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("QQ信用分接口测试")
+                Text("信用分接口测试")
                     .font(.largeTitle.bold())
-                Text("扫码一次，三个接口各点一次。隔1小时、隔夜回来不重扫，再各点一次，截图发回看哪个活得久。")
-                    .font(.body)
-                    .foregroundColor(.secondary)
+                Picker("平台", selection: $platform) {
+                    Text("QQ").tag("QQ")
+                    Text("微信").tag("WX")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: platform) { _ in status = "" }
 
                 scanCard
+                autoCard
 
-                testCard(id: "A", title: "A 接口",
-                         detail: "gamesafe.qq.com\nquery_common_credit")
-                testCard(id: "B", title: "B 接口",
-                         detail: "credit.gamesafe.qq.com\nquery_game_credit")
-                testCard(id: "C", title: "C 接口",
-                         detail: "gamecredit.qq.com\nquery_common_credit")
-                testCard(id: "D", title: "诊断（不是直测）",
-                         detail: "换新会话后再测C")
+                ForEach(ifaces) { iface in
+                    testCard(iface)
+                }
 
                 if !status.isEmpty {
                     Text(status).font(.body).foregroundColor(.secondary)
@@ -291,26 +351,31 @@ struct ContentView: View {
             .padding(20)
         }
         .onAppear { load() }
-        .onReceive(timer) { now = $0 }
+        .onReceive(timer) { tick in
+            now = tick
+            checkAuto()
+        }
     }
 
+    // MARK: 卡片
     private var scanCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let scanTime {
-                Text("已扫码：\(format(scanTime))")
+            if let scanTime = scanTimes[platform] {
+                Text("\(platform == "QQ" ? "QQ" : "微信")已扫码："
+                     + format(scanTime))
                     .font(.title3.bold())
                 Text("距离扫码过了 \(elapsedText(from: scanTime))")
                     .font(.title3)
                 Text("钥匙里的名字：\(cookieNames)")
-                    .font(.footnote)
-                    .foregroundColor(.secondary)
+                    .font(.footnote).foregroundColor(.secondary)
             } else {
-                Text("还没扫码").font(.title3.bold())
+                Text("\(platform == "QQ" ? "QQ" : "微信")还没扫码")
+                    .font(.title3.bold())
             }
-            Button {
-                presentScan()
-            } label: {
-                Text(cookie == nil ? "QQ扫码" : "重新扫码（换新钥匙）")
+            Button { presentScan() } label: {
+                Text(cookies[platform] == nil
+                     ? "\(platform == "QQ" ? "QQ" : "微信")扫码"
+                     : "重新扫码（换新钥匙，记录清零）")
                     .font(.title3.bold())
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -322,44 +387,102 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func testCard(id: String, title: String,
-                          detail: String) -> some View {
+    private var autoCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.title2.bold())
-            Text(detail).font(.body).foregroundColor(.secondary)
-            if let result = results[id] {
-                Text(result.text)
-                    .font(.title3.bold())
-                    .foregroundColor(result.ok ? .green : .red)
-                Text("上次测试：\(format(result.time))")
-                    .font(.body).foregroundColor(.secondary)
-            } else {
-                Text("还没测").font(.body).foregroundColor(.secondary)
+            Toggle(isOn: $autoOn) {
+                Text("自动测（每5分钟一轮）").font(.title3.bold())
             }
-            Button {
-                run(id)
-            } label: {
-                HStack {
-                    if running == id { ProgressView() }
-                    Text(running == id ? "测试中…" : "测\(title)")
-                        .font(.title3.bold())
+            .onChange(of: autoOn) { on in
+                UserDefaults.standard.set(on, forKey: "autoOn")
+                if on {
+                    requestNotify()
+                    nextAuto = Date()   // 开了立刻测一轮
+                    status = "自动测已开，马上测第一轮。"
+                } else {
+                    nextAuto = nil
+                    status = "自动测已关。"
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
             }
-            .buttonStyle(.bordered)
-            .disabled(cookie == nil || running != nil)
+            Text("只测当前页的接口，顺序一个个测。某接口第一次失败就标记失效、不再测它，其他继续。")
+                .font(.body).foregroundColor(.secondary)
+            Text("测的时候保持测试版打开、别划掉，iOS后台不保证自动测。")
+                .font(.body.bold()).foregroundColor(.orange)
+            if autoOn, let nextAuto {
+                Text("下一轮：\(format(nextAuto))")
+                    .font(.body).foregroundColor(.secondary)
+            }
         }
         .padding(16)
         .background(Color.secondary.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
+    private func entries(_ iface: String) -> [HistoryEntry] {
+        guard let scanTime = scanTimes[platform] else { return [] }
+        return history.filter {
+            $0.platform == platform && $0.iface == iface
+                && $0.time >= scanTime
+        }.sorted { $0.time < $1.time }
+    }
+
+    private func testCard(_ iface: IfaceDef) -> some View {
+        let list = entries(iface.id)
+        let last = list.last
+        let lastOK = list.last(where: { $0.ok })
+        let firstFail = list.first(where: { !$0.ok })
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(iface.title).font(.title2.bold())
+            Text(iface.detail).font(.body).foregroundColor(.secondary)
+            if let scanTime = scanTimes[platform] {
+                Text("扫码时间：\(format(scanTime))")
+                    .font(.body).foregroundColor(.secondary)
+            }
+            if let last {
+                Text(last.text)
+                    .font(.title3.bold())
+                    .foregroundColor(last.ok ? .green : .red)
+                Text("上次测试：\(format(last.time))"
+                     + (last.auto ? "（自动）" : "（手动）"))
+                    .font(.body).foregroundColor(.secondary)
+            } else {
+                Text("还没测").font(.body).foregroundColor(.secondary)
+            }
+            if let lastOK, let scanTime = scanTimes[platform] {
+                Text("最后一次成功：\(format(lastOK.time))")
+                    .font(.body)
+                Text("已活多久：\(durationText(scanTime, lastOK.time))")
+                    .font(.body.bold())
+            }
+            if let firstFail {
+                Text("第一次失败：\(format(firstFail.time))，已失效"
+                     + (iface.autoTest ? "，自动测不再测它" : ""))
+                    .font(.body.bold()).foregroundColor(.red)
+            } else if last != nil {
+                Text("当前状态：还活着").font(.body).foregroundColor(.green)
+            }
+            Button { run(iface.id, auto: false) } label: {
+                HStack {
+                    if running == iface.id { ProgressView() }
+                    Text(running == iface.id
+                         ? "测试中…" : "手动测\(iface.title)")
+                        .font(.title3.bold())
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.bordered)
+            .disabled(cookies[platform] == nil || running != nil)
+        }
+        .padding(16)
+        .background(Color.secondary.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: 工具
     private var cookieNames: String {
-        guard let cookie else { return "无" }
+        guard let cookie = cookies[platform] else { return "无" }
         let names = QQCreditWebSession.parseCookie(cookie).keys
-            .map { $0.hasPrefix("ptnick_") ? "ptnick_***" : $0 }
-            .sorted()
+            .map { $0.hasPrefix("ptnick_") ? "ptnick_***" : $0 }.sorted()
         return names.isEmpty ? "无" : names.joined(separator: ", ")
     }
 
@@ -370,47 +493,83 @@ struct ContentView: View {
         return f.string(from: date)
     }
 
-    private func elapsedText(from start: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
+    private func durationText(_ from: Date, _ to: Date) -> String {
+        let seconds = max(0, Int(to.timeIntervalSince(from)))
         let h = seconds / 3600
         let m = (seconds % 3600) / 60
+        let s = seconds % 60
         if h > 0 { return "\(h)小时\(m)分钟" }
-        return "\(m)分钟"
+        if m > 0 { return "\(m)分钟\(s)秒" }
+        return "\(s)秒"
+    }
+
+    private func elapsedText(from start: Date) -> String {
+        durationText(start, now)
     }
 
     private func load() {
-        cookie = TestKeyStore.load()
-        let defaults = UserDefaults.standard
-        if let t = defaults.object(forKey: "scanTime") as? Date {
-            scanTime = t
+        for p in ["QQ", "WX"] {
+            if let c = TestKeyStore.load(account: p.lowercased() + "-cookie") {
+                cookies[p] = c
+            }
+            if let t = UserDefaults.standard
+                .object(forKey: p + "ScanTime") as? Date {
+                scanTimes[p] = t
+            }
         }
-        if let data = defaults.data(forKey: "results"),
+        if let data = UserDefaults.standard.data(forKey: "history"),
            let decoded = try? JSONDecoder()
-            .decode([String: TestResult].self, from: data) {
-            results = decoded
+            .decode([HistoryEntry].self, from: data) {
+            history = decoded
         }
+        autoOn = UserDefaults.standard.bool(forKey: "autoOn")
+        if autoOn { nextAuto = Date().addingTimeInterval(300) }
         now = Date()
     }
 
-    private func saveResults() {
-        if let data = try? JSONEncoder().encode(results) {
-            UserDefaults.standard.set(data, forKey: "results")
+    private func saveHistory() {
+        if history.count > 1000 {
+            history = Array(history.suffix(1000))
+        }
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: "history")
         }
     }
 
+    private func requestNotify() {
+        UNUserNotificationCenter.current()
+            .requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func notifyDead(_ iface: IfaceDef) {
+        let content = UNMutableNotificationContent()
+        content.title = "信用分接口失效"
+        content.body = "\(platform == "QQ" ? "QQ" : "微信")"
+            + "\(iface.title)第一次失败，已标记失效。"
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     private func presentScan() {
-        let vc = CreditLoginViewController(platform: .qq)
+        let target = platform
+        let vc = CreditLoginViewController(
+            platform: target == "QQ" ? .qq : .wx)
         vc.modalPresentationStyle = .fullScreen
         vc.onLoginSuccess = { newCookie, _ in
             DispatchQueue.main.async {
-                TestKeyStore.save(newCookie)
-                cookie = newCookie
-                scanTime = Date()
+                TestKeyStore.save(newCookie,
+                                  account: target.lowercased() + "-cookie")
+                cookies[target] = newCookie
+                scanTimes[target] = Date()
                 now = Date()
-                results = [:]
-                saveResults()
-                UserDefaults.standard.set(scanTime, forKey: "scanTime")
-                status = "扫码成功，钥匙已存。现在把 A、B、C 各点一次截图。"
+                history.removeAll { $0.platform == target }
+                saveHistory()
+                UserDefaults.standard.set(scanTimes[target],
+                                          forKey: target + "ScanTime")
+                status = "扫码成功，钥匙已存。开自动测，"
+                    + "或把每个接口手动点一次截图。"
                 UINotificationFeedbackGenerator()
                     .notificationOccurred(.success)
             }
@@ -427,28 +586,59 @@ struct ContentView: View {
         top.present(vc, animated: true)
     }
 
-    private func run(_ id: String) {
-        guard let cookie, running == nil else { return }
-        running = id
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task { @MainActor in
-            let outcome: QQCreditFetcher.Outcome
-            switch id {
-            case "A": outcome = await QQCreditFetcher.testA(cookie: cookie)
-            case "B": outcome = await QQCreditFetcher.testB(cookie: cookie)
-            case "C": outcome = await QQCreditFetcher.testC(cookie: cookie)
-            default:
-                outcome = await QQCreditFetcher
-                    .testCRefreshed(cookie: cookie)
-            }
-            results[id] = TestResult(time: Date(), ok: outcome.ok,
-                                     text: outcome.text)
-            saveResults()
-            running = nil
-            now = Date()
-            UINotificationFeedbackGenerator()
-                .notificationOccurred(outcome.ok ? .success : .error)
+    private func checkAuto() {
+        guard autoOn, running == nil, cookies[platform] != nil,
+              let nextAuto, now >= nextAuto else { return }
+        self.nextAuto = now.addingTimeInterval(300)
+        let targets = ifaces.filter {
+            $0.autoTest && entries($0.id).first(where: { !$0.ok }) == nil
         }
+        guard !targets.isEmpty else {
+            status = "当前页接口都已失效，自动测停了。重新扫码再开。"
+            return
+        }
+        Task { @MainActor in
+            for iface in targets {
+                await runOne(iface.id, auto: true)
+            }
+        }
+    }
+
+    private func run(_ id: String, auto: Bool) {
+        guard running == nil else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in await runOne(id, auto: auto) }
+    }
+
+    @MainActor
+    private func runOne(_ id: String, auto: Bool) async {
+        guard let cookie = cookies[platform], running == nil else { return }
+        running = id
+        let outcome: QQCreditFetcher.Outcome
+        switch id {
+        case "A": outcome = await QQCreditFetcher.testA(cookie: cookie)
+        case "B": outcome = await QQCreditFetcher.testB(cookie: cookie)
+        case "C": outcome = await QQCreditFetcher.testC(cookie: cookie)
+        case "WX1":
+            outcome = await QQCreditFetcher.testWX1(cookie: cookie)
+        case "WX2":
+            outcome = await QQCreditFetcher.testWX2(cookie: cookie)
+        default:
+            outcome = await QQCreditFetcher.testCRefreshed(cookie: cookie)
+        }
+        let wasAlive = entries(id).first(where: { !$0.ok }) == nil
+        history.append(HistoryEntry(
+            platform: platform, iface: id, time: Date(),
+            ok: outcome.ok, text: outcome.text, auto: auto))
+        saveHistory()
+        running = nil
+        now = Date()
+        if !outcome.ok && wasAlive,
+           let iface = ifaces.first(where: { $0.id == id }) {
+            notifyDead(iface)
+        }
+        UINotificationFeedbackGenerator()
+            .notificationOccurred(outcome.ok ? .success : .error)
     }
 }
 
