@@ -4542,14 +4542,15 @@ struct ContentView: View {
                 }
                 .disabled(syncingAll)
             } label: {
-                // 黑色背景 + 白色加号（用户225定）
+                // 黑色背景 + 白色加号（用户225定，226里面加号细一点第2档）
                 ZStack {
                     Circle()
                         .fill(Color.black)
                         .frame(width: 38, height: 38)
                     Image(systemName: syncingAll
                           ? "arrow.triangle.2.circlepath" : "plus")
-                        .font(.system(size: 22, weight: .bold))
+                        .font(.system(size: 22,
+                                      weight: syncingAll ? .bold : .medium))
                         .foregroundColor(.white)
                 }
                 .frame(width: 72, height: 56)
