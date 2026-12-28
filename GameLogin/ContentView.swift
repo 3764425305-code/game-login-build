@@ -4133,6 +4133,7 @@ struct ContentView: View {
     // 变化触发重绘时不现算排序+分配数组，行顺序不变
     @State private var cachedSortedAccounts: [WeChatAccount] = []
     @State private var syncingAll = false
+    @State private var syncIconRotation: Double = 0
     @State private var syncMessage: String?
     @State private var showSyncConfirm = false
     // 没账号时点加号菜单里的记录/添加游戏/同步：弹提示先添加账号，不进空页面
@@ -4603,12 +4604,24 @@ struct ContentView: View {
                         .font(.system(size: 22,
                                       weight: syncingAll ? .bold : .medium))
                         .foregroundColor(.white)
+                        // 同步中图标转起来（231，用户视频：静止看不出在同步）
+                        .rotationEffect(.degrees(syncingAll ? syncIconRotation : 0))
                 }
                 .frame(width: 72, height: 56)
                 .contentShape(Rectangle())
             }
             // 影子在系统 Menu 外层容器上，label 里清影清不到（228 真机
             // 影子还在）；229 换无边框样式去按钮底板/玻璃影
+            .onChange(of: syncingAll) { syncing in
+                if syncing {
+                    syncIconRotation = 0
+                    withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
+                        syncIconRotation = 360
+                    }
+                } else {
+                    withAnimation(.none) { syncIconRotation = 0 }
+                }
+            }
             .menuStyle(.borderlessButton)
             .buttonStyle(.plain)
             .accessibilityLabel("添加菜单")
@@ -6488,7 +6501,7 @@ struct AccountDetailView: View {
                         }
                     }
                 }
-                .searchable(text: $search, prompt: "搜索游戏名")
+                .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索游戏名")
                 .sheet(isPresented: $showAdd) { AddGameView(accountID: accountID) }
                 .sheet(isPresented: $showCKPaste) {
                     CKPasteView(accountID: accountID, accountName: account.name)
@@ -11849,6 +11862,7 @@ struct CKSyncPickerView: View {
     var onApplied: (Int, Int, Int) -> Void
     @State private var selectedIDs: Set<UUID> = []
     @State private var search = ""
+    @State private var applied = false
 
     private var filtered: [CKSyncCandidate] {
         search.isEmpty ? selection.candidates
@@ -11950,6 +11964,8 @@ struct CKSyncPickerView: View {
                                          && selection.unregisteredGameIDs.isEmpty
                                          ? .secondary : .primary)
                     Button {
+                        guard !applied else { return }
+                        applied = true
                         Haptics.success()
                         let result = store.applyCKSelection(
                             accountID: selection.accountID, selected: selected,
@@ -11965,6 +11981,7 @@ struct CKSyncPickerView: View {
                             .primaryGlass(kind: .rounded(Tokens.buttonRadius),
                                           enabled: !selectedIDs.isEmpty
                                               || !selection.unregisteredGameIDs.isEmpty)
+                            .contentShape(RoundedRectangle(cornerRadius: Tokens.buttonRadius, style: .continuous))
                     }
                     .buttonStyle(PressSpringButtonStyle())
                     .disabled(selectedIDs.isEmpty
