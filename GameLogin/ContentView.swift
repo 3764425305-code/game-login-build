@@ -384,18 +384,6 @@ struct WalletBillIcon: View {
     }()
 }
 
-// 加号格子的透明占位图：加号只由底部系统 Menu 锚点画一次（粗一点、
-// 跟其他图标一样大），导航格子再画一个就会两个叠着有影（用户真机肉眼
-// 能看见）。占位图跟其他图标同尺寸，格子布局不变
-enum AddTabPlaceholderIcon {
-    @MainActor static let uiImage: UIImage = {
-        let renderer = ImageRenderer(
-            content: Color.clear.frame(width: 22, height: 20))
-        renderer.scale = 3
-        return renderer.uiImage ?? UIImage()
-    }()
-}
-
 // 列表行滑入：行第一次出现时从下方 20pt 滑上来 + 96% 放大 + 淡入
 // （112 的 10pt 真机感觉不到动画，用户定 20pt，靠提前缓冲治掉帧不减动画）。
 // 演过一次不再重演：滑出去不重置，返回上一页行直接在位，不重新淡入。
@@ -4223,21 +4211,23 @@ struct ContentView: View {
                     }
                 }
 
-                // 中间加号是系统 Tab 格子（不自绘整条导航盖系统，
-                // 137 教训）：点它在 nativeTabSelection 里拦截，
-                // 不切页、只弹添加菜单，选中态留在原页签
+                // 中间加号只占一格位置（不自绘整条导航盖系统，137 教训）：
+                // 格子里什么都不画，加号只由底部系统 Menu 锚点画一次，
+                // 以前格子里还留一张透明占位图，透镜拖到中间时系统给
+                // 占位画灰胶囊、跟错位的黑圆叠成两层重影（227 真机视频）。
+                // 整格 disabled：系统不让选它，透镜拖到中间不会切到
+                // 这格的空白页、松手弹回原页签；点按由盖在上面的
+                // 系统 Menu 锚点接住弹菜单，不受 disabled 影响
                 Tab(value: BottomTab.add) {
                     Color.clear
                 } label: {
                     Label {
                         Text(syncingAll ? "同步中" : " ")
                     } icon: {
-                        // 格子里不画加号：加号只由底部系统 Menu 锚点画一次，
-                        // 两个叠着有影；占位图同尺寸保布局
-                        Image(uiImage: AddTabPlaceholderIcon.uiImage)
-                            .renderingMode(.original)
+                        EmptyView()
                     }
                 }
+                .disabled(true)
 
                 // 账单页签用自绘黑灰钱包图标，图标下面显示「账单」（灰卡+黑身+白扣，用户定版），
                 // 点进游戏账单页；左上角不再放钱包入口
@@ -4509,20 +4499,20 @@ struct ContentView: View {
 
     // 底部中间加号的系统菜单：用系统 Menu，不自绘气泡（用户定）。
     // Menu 必须有真实锚点才弹得出来，系统 TabBar 的加号格子挂不了 Menu，
-    // 所以锚点盖在底部中间接住点按。加号只由锚点画一次（粗一点、
-    // 跟其他图标一样大，用户定），导航格子只留透明占位——以前格子画
-    // 一个、锚点盖一层，两个叠着有影。224/225/226真机加号还是浮
-    // 起来太高：overlay 底边在安全区里（还被 TabBar 顶着），padding
-    // 按屏底算少算了约38pt，225只压7pt位置几乎没变。227直接 offset
-    // 下移38pt（胶囊栏34pt），中心跟其他图标齐平。
+    // 所以锚点盖在底部中间接住点按。加号只由锚点画一次（黑圆白加号、
+    // 任何状态不变色，用户定），中间格什么都不画、整格不可选，
+    // 不会再有占位跟黑圆叠出重影，也不会拖到中间切空白页。
+    // 位置：226 真机浮太高，227 offset 下移 38pt 又过头，黑圆中心比
+    // 其他图标低约 30pt、一半掉到导航栏下面（真机截图量过）。
+    // 228 上抬 30pt：原生栏下移 8pt、胶囊栏下移 4pt，跟其他图标齐平。
     // 点开是系统小菜单，贴着加号上方弹；键盘弹起导航收起时一起藏
     private var addMenuBottomPadding: CGFloat {
         if #available(iOS 26.0, *) { return 24 }
         return 20
     }
     private var addMenuOffsetY: CGFloat {
-        if #available(iOS 26.0, *) { return 38 }
-        return 34
+        if #available(iOS 26.0, *) { return 8 }
+        return 4
     }
 
     @ViewBuilder
