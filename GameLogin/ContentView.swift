@@ -4504,14 +4504,15 @@ struct ContentView: View {
     // 不会再有占位跟黑圆叠出重影，也不会拖到中间切空白页。
     // 位置：226 真机浮太高，227 offset 下移 38pt 又过头，黑圆中心比
     // 其他图标低约 30pt、一半掉到导航栏下面（真机截图量过）。
-    // 228 上抬 30pt：原生栏下移 8pt、胶囊栏下移 4pt，跟其他图标齐平。
+    // 228 上抬 30pt 又太高，黑圆中心比其他图标高约 19pt（真机截图量过）。
+    // 229 原生栏再下移 19pt（offset 27）跟其他图标齐平，胶囊栏不动。
     // 点开是系统小菜单，贴着加号上方弹；键盘弹起导航收起时一起藏
     private var addMenuBottomPadding: CGFloat {
         if #available(iOS 26.0, *) { return 24 }
         return 20
     }
     private var addMenuOffsetY: CGFloat {
-        if #available(iOS 26.0, *) { return 8 }
+        if #available(iOS 26.0, *) { return 27 }
         return 4
     }
 
@@ -4551,10 +4552,10 @@ struct ContentView: View {
                 }
                 .frame(width: 72, height: 56)
                 .contentShape(Rectangle())
-                // 影子：系统 Menu 默认按钮样式给 label 加了玻璃影，
-                // 真机加号边上一圈影；plain 样式+影清零只剩黑圆本身
-                .shadow(color: .clear, radius: 0, x: 0, y: 0)
             }
+            // 影子在系统 Menu 外层容器上，label 里清影清不到（228 真机
+            // 影子还在）；229 换无边框样式去按钮底板/玻璃影
+            .menuStyle(.borderlessButton)
             .buttonStyle(.plain)
             .accessibilityLabel("添加菜单")
             .ignoresSafeArea(.container, edges: .bottom)
