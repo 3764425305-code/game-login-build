@@ -12370,11 +12370,20 @@ enum GameBillParser {
         return tokens
     }
 
-    // 只留现金奖品：名字带现金/红包/立减金且金额能解析，zeny币道具装备不进账单
+    // 只留现金奖品：名字带现金/红包/立减金且金额能解析，或者名字里
+    // 直接带「数字+元」金额（回流-2元、回归领2元、3.00元现金这类
+    // 没带现金字样的也是钱，228 真机截图漏了这两条）。
+    // 粮食×288、荣耀皮肤券、邀请1人、超级加倍、zeny币这类
+    // 解析不出金额的道具不进账单。同步拉取和旧记录清理都走这里，
+    // 改一处两边一致，旧清理不会把 2 元记录清掉
     static func isCashPrize(_ prizeName: String) -> Bool {
         guard amountFen(from: prizeName) != nil else { return false }
-        return prizeName.contains("现金") || prizeName.contains("红包")
-            || prizeName.contains("立减金")
+        if prizeName.contains("现金") || prizeName.contains("红包")
+            || prizeName.contains("立减金") {
+            return true
+        }
+        return prizeName.range(of: #"[0-9]+(?:\.[0-9]+)?\s*元"#,
+                               options: .regularExpression) != nil
     }
 
     // 金额从奖品名解析：1元现金 / 0.1元现金 / 5毛 / 5角；解析不到返回 nil
