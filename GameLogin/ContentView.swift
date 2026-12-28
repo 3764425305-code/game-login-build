@@ -944,8 +944,12 @@ struct BackupPayload: Codable {
     var creditCKs: [String: CKCredential]?
     // QQ 扫码登录 CK：可选，旧备份没有时照常导入
     var qqCreditCKs: [String: CKCredential]?
-    // 保存的区服名单：可选，旧备份没有时照常导入（从账号已填区服自动收）
+    // 旧版全局区服名单：只留着解码旧备份，导入时不直接用，
+    // 改从各账号各游戏已填的区服迁移（230起按账号+游戏分开存）
     var savedZones: [String]?
+    // 区服名单（230起）：键=账号ID|游戏ID，值=这个号这个游戏保存过的区；
+    // 可选，旧备份没有时照常导入（从账号已填区服自动收）
+    var savedZonesByGame: [String: [String]]?
     // 游戏账单：记录+接口绑定+接口钥匙（跟 CK 一样含钥匙，备份别发别人）
     var gameBillRecords: [GameBillRecord]?
     var gameBillBindings: [GameBillBinding]?
@@ -1126,37 +1130,57 @@ final class AppStore: ObservableObject {
             gameBillPendingApps.append(appName)
         }
     }
-    // 保存的区服名单（所有游戏共用）：填区服保存时自动进名单，胶囊点选，
-    // 长按删。存本机 UserDefaults，备份导出导入带上
-    @Published var savedZones: [String] =
-        UserDefaults.standard.stringArray(forKey: "wechatGame.savedZones.v1") ?? [] {
+    // 保存的区服名单（230起按账号+游戏分开存，不能混）：
+    // 键=账号ID|游戏ID，值=这个号这个游戏保存过的区。填区服保存时自动进
+    // 对应名单，胶囊点选，长按只删当前账号当前游戏的；切换选择不删名单，
+    // 选了苹果区，之前保存的安卓区胶囊还在。存本机 UserDefaults，
+    // 备份导出导入按账号+游戏带上
+    @Published var savedZonesByGame: [String: [String]] =
+        UserDefaults.standard.dictionary(
+            forKey: "wechatGame.savedZonesByGame.v2") as? [String: [String]] ?? [:] {
         didSet {
-            UserDefaults.standard.set(savedZones, forKey: "wechatGame.savedZones.v1")
+            UserDefaults.standard.set(
+                savedZonesByGame, forKey: "wechatGame.savedZonesByGame.v2")
         }
     }
     // 固定胶囊不进名单、不能删
     static let fixedZones = ["苹果区", "安卓区"]
-    func rememberZone(_ zone: String) {
+    static func zoneKey(accountID: UUID, gameID: UUID) -> String {
+        "\(accountID.uuidString)|\(gameID.uuidString)"
+    }
+    // 这个号这个游戏保存过的区（不含固定胶囊）
+    func savedZones(accountID: UUID, gameID: UUID) -> [String] {
+        savedZonesByGame[Self.zoneKey(accountID: accountID, gameID: gameID)] ?? []
+    }
+    func rememberZone(_ zone: String, accountID: UUID, gameID: UUID) {
         let z = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = Self.zoneKey(accountID: accountID, gameID: gameID)
         guard !z.isEmpty, !Self.fixedZones.contains(z),
-              !savedZones.contains(z) else { return }
-        savedZones.append(z)
+              !(savedZonesByGame[key]?.contains(z) ?? false) else { return }
+        savedZonesByGame[key, default: []].append(z)
     }
-    func deleteSavedZone(_ zone: String) {
-        savedZones.removeAll { $0 == zone }
+    func deleteSavedZone(_ zone: String, accountID: UUID, gameID: UUID) {
+        let key = Self.zoneKey(accountID: accountID, gameID: gameID)
+        savedZonesByGame[key]?.removeAll { $0 == zone }
+        if savedZonesByGame[key]?.isEmpty == true {
+            savedZonesByGame.removeValue(forKey: key)
+        }
     }
-    // 把账号里已填过的区收进名单（首次打开/导入旧备份时），去重保序
+    // 把各账号各游戏已填过的区收进各自名单（230首次打开迁移旧数据/
+    // 导入备份时），去重保序；只加不删，不动其他数据
     func collectSavedZones(from source: [WeChatAccount]) {
-        var merged = savedZones
+        var merged = savedZonesByGame
         for account in source {
             for game in account.games {
                 guard let z = game.visibleServerZone,
-                      !Self.fixedZones.contains(z),
-                      !merged.contains(z) else { continue }
-                merged.append(z)
+                      !Self.fixedZones.contains(z) else { continue }
+                let key = Self.zoneKey(accountID: account.id, gameID: game.id)
+                if !(merged[key]?.contains(z) ?? false) {
+                    merged[key, default: []].append(z)
+                }
             }
         }
-        if merged != savedZones { savedZones = merged }
+        if merged != savedZonesByGame { savedZonesByGame = merged }
     }
     // 信用分变化通知列表（App 内小铃铛）：新的在最前面，存本机 UserDefaults
     @Published var creditNotices: [CreditChangeNotice] = CreditChangeNotice.loadAll() {
@@ -1491,7 +1515,9 @@ final class AppStore: ObservableObject {
         // 只读已有本机数据；新装没有 accounts.json 时保持空列表，由用户自己添加。
         load()
         loadGameBill()
+        // 230迁移：已填区服按账号+游戏收进各自名单，旧全局名单清掉不用
         collectSavedZones(from: accounts)
+        UserDefaults.standard.removeObject(forKey: "wechatGame.savedZones.v1")
         ckAccountIDs = Set(accounts.map(\.id).filter { CKStore.load(accountID: $0) != nil })
         creditAccountIDs = Set(accounts.map(\.id).filter { CreditStore.load(accountID: $0) != nil })
         qqCreditAccountIDs = Set(accounts.map(\.id).filter { QQCreditStore.load(accountID: $0) != nil })
@@ -1647,6 +1673,9 @@ final class AppStore: ObservableObject {
             try? FileManager.default.removeItem(at: avatarDir.appendingPathComponent(f))
         }
         accounts.removeAll { $0.id == account.id }
+        // 这个号各游戏的区服名单一并清掉，不留残留
+        let prefix = account.id.uuidString + "|"
+        savedZonesByGame = savedZonesByGame.filter { !$0.key.hasPrefix(prefix) }
     }
 
     // 信用分不足标签开关，存本机 accounts.json
@@ -1761,11 +1790,14 @@ final class AppStore: ObservableObject {
         let n = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         accounts[a].games[g].serverZone = z.isEmpty ? nil : z
         accounts[a].games[g].gameNickname = n.isEmpty ? nil : n
-        if !z.isEmpty { rememberZone(z) }
+        if !z.isEmpty { rememberZone(z, accountID: accountID, gameID: gameID) }
     }
     func deleteGame(accountID: UUID, gameID: UUID) {
         guard let a = accounts.firstIndex(where: { $0.id == accountID }) else { return }
         accounts[a].games.removeAll { $0.id == gameID }
+        // 这个游戏的区服名单一并清掉，不留残留
+        savedZonesByGame.removeValue(
+            forKey: Self.zoneKey(accountID: accountID, gameID: gameID))
     }
     func containsGame(accountID: UUID, name: String) -> Bool {
         account(accountID)?.games.contains { $0.name == name } ?? false
@@ -1880,12 +1912,21 @@ final class AppStore: ObservableObject {
                 billCredentials[binding.id.uuidString] = credential
             }
         }
+        // 区服名单只带现存账号+游戏的，删掉的号/游戏不进备份
+        let liveZoneKeys = Set(accounts.flatMap { account in
+            account.games.map {
+                Self.zoneKey(accountID: account.id, gameID: $0.id)
+            }
+        })
+        let exportZones = savedZonesByGame.filter {
+            liveZoneKeys.contains($0.key) && !$0.value.isEmpty
+        }
         let payload = BackupPayload(version: 2, exportedAt: Date(),
                                     accounts: accounts, avatars: avatars,
                                     cks: cks.isEmpty ? nil : cks,
                                     creditCKs: creditCKs.isEmpty ? nil : creditCKs,
                                     qqCreditCKs: qqCreditCKs.isEmpty ? nil : qqCreditCKs,
-                                    savedZones: savedZones.isEmpty ? nil : savedZones,
+                                    savedZonesByGame: exportZones.isEmpty ? nil : exportZones,
                                     gameBillRecords: gameBillRecords.isEmpty ? nil : gameBillRecords,
                                     gameBillBindings: gameBillBindings.isEmpty ? nil : gameBillBindings,
                                     gameBillCredentials: billCredentials.isEmpty ? nil : billCredentials,
@@ -1961,18 +2002,30 @@ final class AppStore: ObservableObject {
             }
             if payload.qqCreditCKs?.isEmpty == true { payload.qqCreditCKs = nil }
         }
-        // 保存区名单逐条清理：去空白、去重、限长，坏的只丢那条
-        if let zones = payload.savedZones {
-            var seen = Set<String>()
-            payload.savedZones = zones.compactMap { raw in
-                let z = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !z.isEmpty, z.count <= 64,
-                      !AppStore.fixedZones.contains(z),
-                      seen.insert(z).inserted else { return nil }
-                return z
-            }.prefix(200).map { $0 }
-            if payload.savedZones?.isEmpty == true { payload.savedZones = nil }
+        // 区服名单逐条清理：键必须是备份里现存的账号+游戏（防串号），
+        // 区去空白、去重、限长，坏的只丢那条。旧备份只有全局名单时
+        // 不直接用，导入后从各游戏已填区服迁移
+        if let zonesByGame = payload.savedZonesByGame {
+            let liveKeys = Set(payload.accounts.flatMap { account in
+                account.games.map {
+                    AppStore.zoneKey(accountID: account.id, gameID: $0.id)
+                }
+            })
+            var cleaned: [String: [String]] = [:]
+            for (key, zones) in zonesByGame where liveKeys.contains(key) {
+                var seen = Set<String>()
+                let list = zones.compactMap { raw -> String? in
+                    let z = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !z.isEmpty, z.count <= 64,
+                          !AppStore.fixedZones.contains(z),
+                          seen.insert(z).inserted else { return nil }
+                    return z
+                }.prefix(200).map { $0 }
+                if !list.isEmpty { cleaned[key] = list }
+            }
+            payload.savedZonesByGame = cleaned.isEmpty ? nil : cleaned
         }
+        payload.savedZones = nil
         // 游戏账单逐条清理：坏的只丢那条，钥匙只认 myorder 地址
         if let records = payload.gameBillRecords {
             var seen = Set<String>()
@@ -2142,8 +2195,9 @@ final class AppStore: ObservableObject {
         creditAccountIDs = Set(restoredCreditCKs.map(\.0))
         qqCreditAccountIDs = Set(restoredQQCreditCKs.map(\.0))
         accounts = Self.migrateLegacyGameTags(restored)
-        // 区名单跟备份走：备份里的名单为准，再把账号已填的区补收进来
-        savedZones = payload.savedZones ?? []
+        // 区名单跟备份走（按账号+游戏）：备份里的名单为准，
+        // 再把各游戏已填的区补收进各自名单；旧备份没这字段就只靠补收迁移
+        savedZonesByGame = payload.savedZonesByGame ?? [:]
         collectSavedZones(from: accounts)
         // 游戏账单跟备份走（旧备份没有就清空，跟 CK 口径一致）
         gameBillBindings = restoredBillBindings
@@ -5852,9 +5906,10 @@ struct EditSpeedProfileView: View {
     var game: GameItem
     @State private var zone = ""
     @State private var nickname = ""
-    // 胶囊名单：固定苹果/安卓 + 保存的区 + 当前手打还没保存的区
+    // 胶囊名单：固定苹果/安卓 + 这个号这个游戏保存的区 + 当前手打还没保存的区
     private var chipZones: [String] {
-        var list = AppStore.fixedZones + store.savedZones
+        var list = AppStore.fixedZones
+            + store.savedZones(accountID: accountID, gameID: game.id)
         let current = zone.trimmingCharacters(in: .whitespacesAndNewlines)
         if !current.isEmpty, !list.contains(current) { list.append(current) }
         return list
@@ -5878,18 +5933,23 @@ struct EditSpeedProfileView: View {
                             .simultaneousGesture(
                                 LongPressGesture(minimumDuration: 0.6)
                                     .onEnded { _ in
-                                        // 长按删保存的区；固定苹果/安卓不删
-                                        guard store.savedZones.contains(preset)
+                                        // 长按删保存的区，只删当前账号当前游戏的；
+                                        // 固定苹果/安卓不删
+                                        guard store.savedZones(
+                                            accountID: accountID,
+                                            gameID: game.id).contains(preset)
                                         else { return }
                                         Haptics.tap()
-                                        store.deleteSavedZone(preset)
+                                        store.deleteSavedZone(
+                                            preset, accountID: accountID,
+                                            gameID: game.id)
                                     })
                         }
                     }
                     .padding(.vertical, 4)
                     TextField("区服，如：微信106区", text: $zone)
                 } header: {
-                    Text("区服（填过的都保存，点一下选）")
+                    Text("区服（这个号这个游戏填过的都保存，点一下选）")
                 } footer: {
                     Text("长按胶囊删掉不要的区，苹果区、安卓区固定保留")
                 }
