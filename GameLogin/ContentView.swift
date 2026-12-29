@@ -4147,6 +4147,27 @@ struct NavigationBarBackgroundFix: UIViewRepresentable {
     }
 }
 
+// 同步中旋转图标单独一个视图：repeatForever 动画只挂在它身上，
+// 同步结束整个视图被加号替换、动画随视图销毁（233 真机：
+// 以前旋转和加号共用同一 Image，repeatForever 取消不掉，
+// 同步完了加号还一直转）
+private struct SyncSpinningIcon: View {
+    @State private var rotation: Double = 0
+    var body: some View {
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 22, weight: .bold))
+            .foregroundColor(.white)
+            .rotationEffect(.degrees(rotation))
+            .onAppear {
+                rotation = 0
+                withAnimation(.linear(duration: 1)
+                    .repeatForever(autoreverses: false)) {
+                    rotation = 360
+                }
+            }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var store: AppStore
     @Namespace private var avatarNamespace
@@ -4169,7 +4190,6 @@ struct ContentView: View {
     // 变化触发重绘时不现算排序+分配数组，行顺序不变
     @State private var cachedSortedAccounts: [WeChatAccount] = []
     @State private var syncingAll = false
-    @State private var syncIconRotation: Double = 0
     @State private var syncMessage: String?
     @State private var showSyncConfirm = false
     // 没账号时点加号菜单里的记录/添加游戏/同步：弹提示先添加账号，不进空页面
@@ -4635,29 +4655,21 @@ struct ContentView: View {
                     Circle()
                         .fill(Color.black)
                         .frame(width: 38, height: 38)
-                    Image(systemName: syncingAll
-                          ? "arrow.triangle.2.circlepath" : "plus")
-                        .font(.system(size: 22,
-                                      weight: syncingAll ? .bold : .medium))
-                        .foregroundColor(.white)
-                        // 同步中图标转起来（231，用户视频：静止看不出在同步）
-                        .rotationEffect(.degrees(syncingAll ? syncIconRotation : 0))
+                    // 同步中转圈、结束换回静止加号，两个视图分开，
+                    // 转圈动画不沾到加号上（233）
+                    if syncingAll {
+                        SyncSpinningIcon()
+                    } else {
+                        Image(systemName: "plus")
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundColor(.white)
+                    }
                 }
                 .frame(width: 72, height: 56)
                 .contentShape(Rectangle())
             }
             // 影子在系统 Menu 外层容器上，label 里清影清不到（228 真机
             // 影子还在）；229 换无边框样式去按钮底板/玻璃影
-            .onChange(of: syncingAll) { syncing in
-                if syncing {
-                    syncIconRotation = 0
-                    withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) {
-                        syncIconRotation = 360
-                    }
-                } else {
-                    withAnimation(.none) { syncIconRotation = 0 }
-                }
-            }
             .menuStyle(.borderlessButton)
             .buttonStyle(.plain)
             .accessibilityLabel("添加菜单")
