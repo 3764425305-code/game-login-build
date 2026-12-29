@@ -1112,6 +1112,12 @@ final class AppStore: ObservableObject {
     // 游戏账单绑定与记录（钥匙在钥匙串，loadGameBill 启动时读本机）
     @Published var gameBillBindings: [GameBillBinding] = []
     @Published var gameBillRecords: [GameBillRecord] = []
+    // 账单汇总缓存（232）：启动读盘时算好，进账单页直接显示旧值，
+    // 不再先显示累计0再刷新；同步中/失败也不归零不清账单
+    @Published var gameBillTotalFen = 0
+    @Published var gameBillTodayFen = 0
+    @Published var gameBillMonthFen = 0
+    @Published var gameBillPendingFen = 0
     // 待到账游戏名单（没上线领不到现金的游戏）：长按记录标一次，
     // 该游戏现金不计已到账汇总，单独算待到账。存本机，备份带上
     @Published var gameBillPendingApps: [String] =
@@ -1129,6 +1135,28 @@ final class AppStore: ObservableObject {
         } else {
             gameBillPendingApps.append(appName)
         }
+        refreshGameBillSummary()
+    }
+    // 汇总只在记录/待到账变化时算一次，账单页滑动不重算
+    func refreshGameBillSummary() {
+        let cal = Calendar.current
+        let nowC = cal.dateComponents([.year, .month, .day], from: Date())
+        let pendingApps = Set(gameBillPendingApps)
+        var total = 0, today = 0, month = 0, pending = 0
+        for record in gameBillRecords {
+            let isPending = pendingApps.contains(record.appName)
+            let fen = isPending ? 0 : (record.amountFen ?? 0)
+            if isPending { pending += record.amountFen ?? 0 }
+            total += fen
+            let c = cal.dateComponents([.year, .month, .day],
+                                       from: record.date)
+            if c.year == nowC.year && c.month == nowC.month {
+                month += fen
+                if c.day == nowC.day { today += fen }
+            }
+        }
+        gameBillTotalFen = total; gameBillTodayFen = today
+        gameBillMonthFen = month; gameBillPendingFen = pending
     }
     // 保存的区服名单（230起按账号+游戏分开存，不能混）：
     // 键=账号ID|游戏ID，值=这个号这个游戏保存过的区。填区服保存时自动进
@@ -2203,6 +2231,7 @@ final class AppStore: ObservableObject {
         gameBillBindings = restoredBillBindings
         gameBillRecords = (payload.gameBillRecords ?? []).sorted { $0.ctime > $1.ctime }
         gameBillPendingApps = payload.gameBillPendingApps ?? []
+        refreshGameBillSummary()
         saveGameBill()
         for account in oldAccounts {
             if let fileName = account.avatarFileName {
@@ -2280,7 +2309,14 @@ final class AppStore: ObservableObject {
     @MainActor
     func syncCredit(accountID: UUID) async throws -> Int {
         do {
-            return try await syncCreditInner(accountID: accountID)
+            // 信用分总时限 5 秒（232）：以前查分+Q币+处罚串行，
+            // 每个请求15-20秒超时，一键同步被一个号拖住转十几秒；
+            // 超时记失败跳过，不拖住全部。超时报 network 不误存失效通知
+            return try await withGameSyncTimeout(
+                timeoutError: { CreditError.network("同步超时（5秒）") }
+            ) { [self] in
+                try await syncCreditInner(accountID: accountID)
+            }
         } catch let error as CreditError {
             if case .expired = error {
                 addExpiredNotice(accountID: accountID, kind: "creditExpired")
@@ -4775,8 +4811,8 @@ struct ContentView: View {
         guard !syncingAll,
               !store.ckAccountIDs.isEmpty || !store.creditAccountIDs.isEmpty else { return }
         syncingAll = true
+        defer { syncingAll = false }
         let r = await store.syncAllCK()
-        syncingAll = false
         if showSuccessMessage {
             Haptics.success()
             var msg = "同步了 \(r.okAccounts) 个号，更新了 \(r.updatedGames) 个已添加游戏"
@@ -6652,6 +6688,7 @@ struct AccountDetailView: View {
         Haptics.tap()
         syncing = true
         Task { @MainActor in
+            defer { syncing = false }
             do {
                 if pickNew {
                     let result = try await store.fetchCKCandidates(accountID: accountID)
@@ -6675,7 +6712,6 @@ struct AccountDetailView: View {
             } catch {
                 syncMessage = "同步失败，接口可能过期，重新抓一次"
             }
-            syncing = false
         }
     }
 
@@ -6724,6 +6760,7 @@ struct AccountDetailView: View {
                     if store.hasCreditCK(accountID: account.id) {
                         creditSyncing = true
                         Task { @MainActor in
+                            defer { creditSyncing = false }
                             do {
                                 let score = try await store.syncCredit(accountID: account.id)
                                 creditMessage = "信用分同步好了：\(score)" + (store.lastPunishDiag.map { "\n\($0)" } ?? "")
@@ -6733,7 +6770,6 @@ struct AccountDetailView: View {
                                     : "信用分授权时间过期，请重新扫码授权")
 
                             }
-                            creditSyncing = false
                         }
                     } else {
                         creditMessage = "还没扫码授权，点「\(account.creditPlatform == "QQ" ? "QQ扫码" : "微信扫码")」授权后就能查"
@@ -8839,7 +8875,10 @@ enum CKError: LocalizedError {
 // 不响应取消的会把报错拖住；这里超时先报，迟到的结果丢弃。
 // 超时报 network 不报 expired：慢网不等于接口过期，
 // 不误存「接口已失效」通知（单个号弹窗文案照旧提示可能过期）
-func withGameSyncTimeout<T>(_ operation: @escaping () async throws -> T)
+func withGameSyncTimeout<T>(seconds: Double = 5,
+                            timeoutError: @escaping () -> Error
+                                = { CKError.network("同步超时（5秒）") },
+                            _ operation: @escaping () async throws -> T)
     async throws -> T {
     try await withCheckedThrowingContinuation { cont in
         let lock = NSLock()
@@ -8856,9 +8895,10 @@ func withGameSyncTimeout<T>(_ operation: @escaping () async throws -> T)
             catch { resume(.failure(error)) }
         }
         Task {
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try? await Task.sleep(
+                nanoseconds: UInt64(seconds * 1_000_000_000))
             work.cancel()
-            resume(.failure(CKError.network("同步超时（5秒）")))
+            resume(.failure(timeoutError()))
         }
     }
 }
@@ -12551,7 +12591,7 @@ enum GameBillFetcher {
         }
         var req = URLRequest(url: url)
         req.httpMethod = credential.method
-        req.timeoutInterval = 15
+        req.timeoutInterval = 8
         for (key, value) in credential.headers {
             // 旧存的钥匙也带 Accept-Encoding/Host，发送时再滤一次防 gzip 解不开
             if ["host", "content-length", "accept-encoding"]
@@ -12565,7 +12605,7 @@ enum GameBillFetcher {
         let resp: URLResponse
         do {
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 15
+            config.timeoutIntervalForRequest = 8
             (data, resp) = try await URLSession(configuration: config).data(for: req)
         } catch {
             throw GameBillError.human("网络没通，检查网络再同步")
@@ -12630,6 +12670,7 @@ extension AppStore {
                 .filter { GameBillParser.isCashPrize($0.prizeName) }
                 .sorted { $0.ctime > $1.ctime }
         }
+        refreshGameBillSummary()
     }
     func saveGameBill() {
         if let data = try? JSONEncoder().encode(gameBillBindings) {
@@ -12667,36 +12708,68 @@ extension AppStore {
         gameBillBindings.removeAll { $0.id == binding.id }
         saveGameBill()
     }
-    // 同步全部绑定号：逐号翻页拉完，只加新记录；失败的号写清名字
+    // 同步全部绑定号：各号同时拉（232，以前逐号排队，一个号接口
+    // 过期等15秒，后面全跟着等），单号15秒时限超时记失败跳过；
+    // 只加新记录，失败不清已有账单，汇总保留旧值
     @MainActor
     func syncGameBill() async -> (added: Int, failures: [String]) {
+        let bindings = gameBillBindings
+        let results = await withTaskGroup(
+            of: (index: Int, records: [GameBillRecord]?,
+                 failure: String?).self
+        ) { group in
+            for (index, binding) in bindings.enumerated() {
+                group.addTask {
+                    guard let credential = GameBillStore.load(
+                        bindingID: binding.id) else {
+                        return (index, nil,
+                                "\(binding.accountName)：接口没了，重新粘贴一次")
+                    }
+                    do {
+                        let fetched = try await withGameSyncTimeout(
+                            seconds: 15,
+                            timeoutError: {
+                                GameBillError.human("同步超时，重新抓一条粘贴换上")
+                            }
+                        ) {
+                            try await GameBillFetcher.fetchAll(
+                                credential: credential,
+                                accountName: binding.accountName)
+                        }
+                        return (index, fetched, nil)
+                    } catch {
+                        return (index, nil,
+                                "\(binding.accountName)：\(error.localizedDescription)")
+                    }
+                }
+            }
+            var collected: [(index: Int, records: [GameBillRecord]?,
+                             failure: String?)] = []
+            for await r in group { collected.append(r) }
+            return collected.sorted { $0.index < $1.index }
+        }
         var added = 0
         var failures: [String] = []
         var known = Set(gameBillRecords.map(\.id))
         var merged = gameBillRecords
-        for index in gameBillBindings.indices {
-            let binding = gameBillBindings[index]
-            guard let credential = GameBillStore.load(bindingID: binding.id) else {
-                failures.append("\(binding.accountName)：接口没了，重新粘贴一次")
-                gameBillBindings[index].lastSyncFailed = true
-                continue
-            }
-            do {
-                let fetched = try await GameBillFetcher.fetchAll(
-                    credential: credential, accountName: binding.accountName)
+        for result in results {
+            let index = result.index
+            guard gameBillBindings.indices.contains(index) else { continue }
+            if let fetched = result.records {
                 for record in fetched where known.insert(record.id).inserted {
                     merged.append(record)
                     added += 1
                 }
                 gameBillBindings[index].lastSyncAt = Date()
                 gameBillBindings[index].lastSyncFailed = false
-            } catch {
+            } else {
                 gameBillBindings[index].lastSyncFailed = true
-                failures.append("\(binding.accountName)：\(error.localizedDescription)")
+                if let failure = result.failure { failures.append(failure) }
             }
         }
         if added > 0 {
             gameBillRecords = merged.sorted { $0.ctime > $1.ctime }
+            refreshGameBillSummary()
         }
         saveGameBill()
         return (added, failures)
@@ -12713,11 +12786,8 @@ struct GameBillView: View {
     @State private var toDelete: GameBillBinding?
     // 点号胶囊只看这个号的记录，再点恢复全部；汇总卡始终全部账号
     @State private var selectedAccount: String?
-    // 汇总与分组只在记录变化时算一次，滑动不重算
-    @State private var totalFen = 0
-    @State private var todayFen = 0
-    @State private var monthFen = 0
-    @State private var pendingFen = 0
+    // 汇总读 store 缓存（232），进页/同步中都显示旧值不归零；
+    // 分组只在记录变化时算一次，滑动不重算
     // 行文字在 refresh 预计算好，滑动渲染只读字符串，不查数组不算时间
     struct BillRow: Identifiable {
         let id: String
@@ -12732,25 +12802,15 @@ struct GameBillView: View {
 
     private func refresh() {
         let cal = Calendar.current
-        let now = Date()
-        var total = 0, today = 0, month = 0, pending = 0
         let pendingApps = Set(store.gameBillPendingApps)
         var byDay: [String: (title: String, fen: Int, records: [BillRow])] = [:]
         var order: [String] = []
-        // 今天/本月只算一次年月日，每条只拆一次日期，不反复问日历
-        let nowC = cal.dateComponents([.year, .month, .day], from: now)
         for record in store.gameBillRecords {
             // 待到账游戏的现金不计已到账，单独汇总
             let isPending = pendingApps.contains(record.appName)
             let fen = isPending ? 0 : (record.amountFen ?? 0)
-            if isPending { pending += record.amountFen ?? 0 }
-            total += fen
             let c = cal.dateComponents([.year, .month, .day, .hour, .minute],
                                        from: record.date)
-            if c.year == nowC.year && c.month == nowC.month {
-                month += fen
-                if c.day == nowC.day { today += fen }
-            }
             if let selectedAccount, record.accountName != selectedAccount {
                 continue
             }
@@ -12772,8 +12832,6 @@ struct GameBillView: View {
                 isPending: isPending))
         }
         recordCount = store.gameBillRecords.count
-        totalFen = total; todayFen = today; monthFen = month
-        pendingFen = pending
         groups = order.sorted(by: >).map {
             (day: $0, title: byDay[$0]?.title ?? $0,
              fen: byDay[$0]?.fen ?? 0, records: byDay[$0]?.records ?? [])
@@ -13003,18 +13061,18 @@ struct GameBillView: View {
             Text("累计领取")
                 .font(.footnote.weight(.semibold))
                 .foregroundColor(.white.opacity(0.85))
-            Text("¥ \(GameBillParser.moneyText(totalFen))")
+            Text("¥ \(GameBillParser.moneyText(store.gameBillTotalFen))")
                 .font(.system(size: 36, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
             HStack(spacing: 14) {
-                Text("今天 ¥\(GameBillParser.moneyText(todayFen))")
-                Text("本月 ¥\(GameBillParser.moneyText(monthFen))")
+                Text("今天 ¥\(GameBillParser.moneyText(store.gameBillTodayFen))")
+                Text("本月 ¥\(GameBillParser.moneyText(store.gameBillMonthFen))")
                 Text("共 \(recordCount) 条")
             }
             .font(.footnote.weight(.semibold))
             .foregroundColor(.white.opacity(0.9))
-            if pendingFen > 0 {
-                Text("待到账 ¥\(GameBillParser.moneyText(pendingFen))（长按记录可改）")
+            if store.gameBillPendingFen > 0 {
+                Text("待到账 ¥\(GameBillParser.moneyText(store.gameBillPendingFen))（长按记录可改）")
                     .font(.footnote.weight(.semibold))
                     .foregroundColor(.white.opacity(0.9))
             }
@@ -13035,8 +13093,8 @@ struct GameBillView: View {
         syncing = true
         message = nil
         Task { @MainActor in
+            defer { syncing = false }
             let result = await store.syncGameBill()
-            syncing = false
             var text = result.added > 0
                 ? "同步完成，新加 \(result.added) 条"
                 : "同步完成，没有新记录"
