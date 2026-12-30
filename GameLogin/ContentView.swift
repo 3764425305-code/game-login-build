@@ -4665,11 +4665,13 @@ struct ContentView: View {
                             .foregroundColor(.white)
                     }
                 }
-                .frame(width: 72, height: 56)
-                .contentShape(Rectangle())
+                // 点击框和黑圆一样大（235）：以前 72x56 长方形点击框
+                // 在导航玻璃底上叠出一块长方形印子，缩到 38x38 圆形
+                .frame(width: 38, height: 38)
+                .contentShape(Circle())
             }
-            // 影子在系统 Menu 外层容器上，label 里清影清不到（228 真机
-            // 影子还在）；229 换无边框样式去按钮底板/玻璃影
+            // 无边框样式去按钮底板/玻璃影（229）；印子是长方形点击框
+            // 叠出来的，235 已缩成和黑圆一样大的圆形点击框
             .menuStyle(.borderlessButton)
             .buttonStyle(.plain)
             .accessibilityLabel("添加菜单")
@@ -13124,6 +13126,7 @@ struct GameBillView: View {
 }
 
 // 账单统计页（234）：纯列表无卡片，真头像+名字+累计，失效红点在名字后。
+// 235 顶部加本月对比上月：本月/上月/多了少了，进页算一次。
 // 每号累计进页算一次存 @State，滑动只读预计算行，不重算不读盘
 struct GameBillStatsView: View {
     @EnvironmentObject var store: AppStore
@@ -13139,16 +13142,43 @@ struct GameBillStatsView: View {
     }
     @State private var rows: [StatRow] = []
     @State private var totalText = "¥0.00"
+    @State private var thisMonthText = "¥0.00"
+    @State private var lastMonthText = "¥0.00"
+    @State private var diffText = "和上月一样"
+    @State private var diffFen = 0
 
     private func refresh() {
         let pendingApps = Set(store.gameBillPendingApps)
+        let cal = Calendar.current
+        let now = Date()
+        let nowC = cal.dateComponents([.year, .month], from: now)
+        let lastC = cal.date(byAdding: .month, value: -1, to: now)
+            .map { cal.dateComponents([.year, .month], from: $0) }
         var fenByName: [String: Int] = [:]
         var countByName: [String: Int] = [:]
+        var thisMonthFen = 0, lastMonthFen = 0
         for record in store.gameBillRecords {
             countByName[record.accountName, default: 0] += 1
             if !pendingApps.contains(record.appName) {
-                fenByName[record.accountName, default: 0] += record.amountFen ?? 0
+                let fen = record.amountFen ?? 0
+                fenByName[record.accountName, default: 0] += fen
+                let c = cal.dateComponents([.year, .month], from: record.date)
+                if c.year == nowC.year && c.month == nowC.month {
+                    thisMonthFen += fen
+                } else if let lastC, c.year == lastC.year, c.month == lastC.month {
+                    lastMonthFen += fen
+                }
             }
+        }
+        thisMonthText = "¥\(GameBillParser.moneyText(thisMonthFen))"
+        lastMonthText = "¥\(GameBillParser.moneyText(lastMonthFen))"
+        diffFen = thisMonthFen - lastMonthFen
+        if diffFen > 0 {
+            diffText = "比上月多 ¥\(GameBillParser.moneyText(diffFen))"
+        } else if diffFen < 0 {
+            diffText = "比上月少 ¥\(GameBillParser.moneyText(-diffFen))"
+        } else {
+            diffText = "和上月一样"
         }
         rows = store.gameBillBindings.map { binding in
             let account = store.accounts.first {
@@ -13171,6 +13201,29 @@ struct GameBillStatsView: View {
                     Text("累计").font(.body.weight(.semibold))
                     Spacer()
                     Text(totalText).font(.body.weight(.bold))
+                }
+                .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
+                HStack {
+                    Text("本月")
+                    Spacer()
+                    Text(thisMonthText).font(.body.weight(.bold))
+                        .foregroundColor(Color(red: 0.13, green: 0.72, blue: 0.35))
+                }
+                .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
+                HStack {
+                    Text("上月")
+                    Spacer()
+                    Text(lastMonthText).font(.body.weight(.bold))
+                        .foregroundColor(.secondary)
+                }
+                .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
+                HStack {
+                    Spacer()
+                    Text(diffText)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(diffFen < 0
+                            ? Color(red: 0.72, green: 0.08, blue: 0.10)
+                            : Color(red: 0.13, green: 0.72, blue: 0.35))
                 }
                 .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
             }
