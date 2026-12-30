@@ -12893,14 +12893,6 @@ struct GameBillView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 2, trailing: 20))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-                if let message {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 20, bottom: 4, trailing: 20))
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
             }
             if !store.gameBillBindings.isEmpty {
                 Section {
@@ -13049,6 +13041,8 @@ struct GameBillView: View {
         .onChange(of: store.gameBillRecords) { _ in refresh() }
         .onChange(of: store.gameBillPendingApps) { _ in refresh() }
         .sheet(isPresented: $showAdd) { AddGameBillBindingView() }
+        // 同步结果弹窗：以前只在按钮下小字，用户看不见（234 改）
+        .messageAlert("账单同步", message: $message)
         .alert("删除这个接口？", isPresented: Binding(
             get: { toDelete != nil },
             set: { if !$0 { toDelete = nil } })) {
