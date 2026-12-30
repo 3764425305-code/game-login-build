@@ -12898,7 +12898,7 @@ struct GameBillView: View {
                 Section {
                     // 横排小胶囊自动换行：10个号两三行，不占地方。
                     // 点胶囊只看这个号记录，再点恢复全部；长按删接口；
-                    // 上次同步失败（接口过期）胶囊变红
+                    // 上次同步失败（接口过期）名字后面小红点
                     ChipFlowLayout(spacing: 8) {
                         ForEach(store.gameBillBindings) { binding in
                             let expired = binding.lastSyncFailed == true
@@ -12912,17 +12912,16 @@ struct GameBillView: View {
                                     Text(binding.accountName)
                                         .font(.subheadline.weight(.semibold))
                                         .lineLimit(1)
+                                    // 失效红点在名字后面（234 用户定版）
                                     if expired {
-                                        Text("过期")
-                                            .font(.caption2.weight(.bold))
+                                        Circle().fill(Color.red)
+                                            .frame(width: 8, height: 8)
                                     }
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .foregroundColor(expired || selected
-                                                 ? .white : .primary)
-                                .background(expired ? Color.red
-                                            : selected
+                                .foregroundColor(selected ? .white : .primary)
+                                .background(selected
                                             ? Color.black
                                             : Tokens.cardBackground(dark: colorScheme == .dark),
                                             in: Capsule())
@@ -13030,6 +13029,15 @@ struct GameBillView: View {
             .ignoresSafeArea())
         .navigationTitle("游戏账单")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                NavigationLink {
+                    GameBillStatsView()
+                } label: {
+                    Text("统计").font(.body.weight(.semibold))
+                }
+            }
+        }
         // 导航栏底色与页面同色不透明，转场时首页左上角按钮不透出来变淡
         .background(NavigationBarBackgroundFix(dark: colorScheme == .dark))
         .task {
@@ -13101,16 +13109,113 @@ struct GameBillView: View {
         Task { @MainActor in
             defer { syncing = false }
             let result = await store.syncGameBill()
-            var text = result.added > 0
-                ? "同步完成，新加 \(result.added) 条"
-                : "同步完成，没有新记录"
-            if !result.failures.isEmpty {
-                text += "\n" + result.failures.joined(separator: "\n")
+            // 弹窗只看成功/失败，失败只列失效号名（234 用户定版）
+            if result.failures.isEmpty {
+                message = "同步成功"
+            } else {
+                let names = result.failures.map {
+                    String($0.split(separator: "：", maxSplits: 1).first ?? "")
+                }.filter { !$0.isEmpty }
+                message = "同步失败\n失效：" + names.joined(separator: "、")
             }
-            message = text
         }
     }
 
+}
+
+// 账单统计页（234）：纯列表无卡片，真头像+名字+累计，失效红点在名字后。
+// 每号累计进页算一次存 @State，滑动只读预计算行，不重算不读盘
+struct GameBillStatsView: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.colorScheme) var colorScheme
+    struct StatRow: Identifiable {
+        let id: UUID
+        let account: WeChatAccount?
+        let name: String
+        let expired: Bool
+        let fen: Int
+        let totalText: String
+        let countText: String
+    }
+    @State private var rows: [StatRow] = []
+    @State private var totalText = "¥0.00"
+
+    private func refresh() {
+        let pendingApps = Set(store.gameBillPendingApps)
+        var fenByName: [String: Int] = [:]
+        var countByName: [String: Int] = [:]
+        for record in store.gameBillRecords {
+            countByName[record.accountName, default: 0] += 1
+            if !pendingApps.contains(record.appName) {
+                fenByName[record.accountName, default: 0] += record.amountFen ?? 0
+            }
+        }
+        rows = store.gameBillBindings.map { binding in
+            let account = store.accounts.first {
+                ($0.id == binding.accountID) || $0.name == binding.accountName
+            }
+            return StatRow(
+                id: binding.id, account: account, name: binding.accountName,
+                expired: binding.lastSyncFailed == true,
+                fen: fenByName[binding.accountName] ?? 0,
+                totalText: "¥\(GameBillParser.moneyText(fenByName[binding.accountName] ?? 0))",
+                countText: "\(countByName[binding.accountName] ?? 0) 条")
+        }.sorted { $0.fen > $1.fen }
+        totalText = "¥\(GameBillParser.moneyText(store.gameBillTotalFen))"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    Text("累计").font(.body.weight(.semibold))
+                    Spacer()
+                    Text(totalText).font(.body.weight(.bold))
+                }
+                .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
+            }
+            Section {
+                ForEach(rows) { row in
+                    HStack(spacing: 12) {
+                        if let account = row.account {
+                            AvatarView(account: account, size: 44, round: true)
+                                .equatable()
+                        } else {
+                            DefaultAvatarView(size: 44, platform: "微信")
+                                .clipShape(Circle())
+                        }
+                        HStack(spacing: 6) {
+                            Text(row.name)
+                                .font(.body.weight(.semibold)).lineLimit(1)
+                            if row.expired {
+                                Circle().fill(Color.red)
+                                    .frame(width: 8, height: 8)
+                            }
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(row.totalText)
+                                .font(.body.weight(.bold))
+                                .foregroundColor(Color(red: 0.13, green: 0.72, blue: 0.35))
+                            Text(row.countText)
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(Tokens.pageBackground(dark: colorScheme == .dark))
+                }
+            }
+            ListBottomSpacer()
+        }
+        .listStyle(.plain)
+        .background(Tokens.pageBackground(dark: colorScheme == .dark).ignoresSafeArea())
+        .navigationTitle("统计")
+        .navigationBarTitleDisplayMode(.inline)
+        .background(NavigationBarBackgroundFix(dark: colorScheme == .dark))
+        .task { refresh() }
+        .onChange(of: store.gameBillRecords) { _ in refresh() }
+        .onChange(of: store.gameBillBindings) { _ in refresh() }
+    }
 }
 
 // 添加接口：粘贴 cURL + 点选已有账号（也可手动打名字）
